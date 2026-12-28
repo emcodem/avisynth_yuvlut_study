@@ -63,6 +63,8 @@ The curves are the LUT on the grey axis, so greys stay exact. The corrections ar
 
 ## Use
 
+Download `YuvLut.dll` from the [releases](https://github.com/emcodem/avisynth_yuvlut_study/releases): one file, Windows 64 bit, nothing else to install.
+
     LoadPlugin("...\YuvLut.dll")
     YuvLut("PQ_to_BT709_v1.cube", matrix_out="709")
 
