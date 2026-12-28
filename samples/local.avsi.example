@@ -1,0 +1,7 @@
+global my_file         = "...\video.mxf"   # your video
+global vscube_dll      = "...\vscube.dll"   # the Cube() plugin
+global avsresize_dll   = "...\avsresize.dll"
+global avslavfi_dll    = "...\avslavfi.dll"
+global lavfiscope_avsi = "...\LavfiScope.avsi"   # in the samples of avslavfi
+global mxfsource_dll   = "...\mxfsource.dll"   # only for .mxf files
+global lsmash_dll      = "...\LSMASHSource.dll"   # only for other files

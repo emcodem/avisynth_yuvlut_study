@@ -1,0 +1,6 @@
+# a PQ (HDR10) UHD mp4 in 4:2:0 10 bit, tagged BT.2020 with top-left chroma, longer than 100 frames
+pq_420_mp4=...\hdr10.mp4
+lsmash_dll=...\LSMASHSource.dll
+# only for bench_avs.py
+vscube_dll=...\vscube.dll
+avsresize_dll=...\avsresize.dll

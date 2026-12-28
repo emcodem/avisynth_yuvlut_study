@@ -1,0 +1,8 @@
+build/
+work/
+third_party/LinearTransformation/
+__pycache__/
+*.lwi
+LavfiScope_cache_*
+samples/local.avsi
+tests/local.txt
