@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YUV LUTs and extreme values: how to avoid clipping</title>
+<style>
+:root{color-scheme:dark;--bg:#191919;--panel:#222;--line:#303030;--ink:#efefef;--ink2:#9c9c9c;--s1:#338ced;--s2:#e76624;--s3:#00a888;--good:#0aac23;--bad:#dc3c3d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Segoe UI",sans-serif}
+main{max-width:1240px;margin:0 auto;padding:32px 16px 90px}h1{font-size:30px;line-height:1.2;margin:0 0 6px}h2{font-size:23px;margin:48px 0 6px;padding-top:24px;border-top:1px solid var(--line)}
+h3{font-size:17px;margin:26px 0 4px}p,li{max-width:900px}.sub,.small{color:var(--ink2)}.small{font-size:14px}code{font:14px ui-monospace,Consolas,monospace;background:#2a2a2a;padding:1px 4px;border-radius:3px}a{color:#6aabf1}
+.tw{overflow-x:auto}table{border-collapse:collapse;margin:10px 0;font-size:14px;width:100%}th,td{border-bottom:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top}th{color:var(--ink2);font-weight:600}td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+.ok{color:var(--good)}.bad{color:#eb6263}
+button,select{background:#262626;color:var(--ink);border:1px solid #444;border-radius:4px;padding:5px 10px;font:inherit;font-size:13px;cursor:pointer}button.on{background:#1b64be;border-color:#338ced}button:focus-visible,select:focus-visible{outline:2px solid #6aabf1;outline-offset:2px}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}#bar{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 0;border-bottom:1px solid var(--line);margin-top:24px}#bar label{font-size:14px;color:var(--ink2)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:24px}svg{display:block;width:100%;height:auto}svg text{fill:var(--ink2);font-size:12px;font-family:inherit}svg text.v{fill:var(--ink)}
+.leg{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;margin:4px 0}.leg i{display:inline-block;width:16px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+#tip{position:fixed;pointer-events:none;background:#111;border:1px solid #444;border-radius:4px;padding:6px 8px;font-size:12px;display:none;z-index:9;white-space:pre}
+.heat{display:grid;gap:2px;font-size:12px;max-width:600px}.heat div{aspect-ratio:1.5;display:flex;align-items:center;justify-content:center;border-radius:2px;font-variant-numeric:tabular-nums}.heat .h{color:var(--ink2);aspect-ratio:auto;font-size:11px;min-width:0;overflow:hidden}
+figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}img{display:block;max-width:100%;height:auto;image-rendering:pixelated}.names{display:grid;grid-template-columns:repeat(8,1fr);font-size:11px;color:var(--ink2);text-align:center;gap:4px;margin-bottom:4px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;max-width:1210px}.row figure{margin:8px 0}.row img{width:100%}.scroll{overflow-x:auto}.scroll>div{min-width:700px}
+</style></head><body><main>
+<h1>YUV LUTs and extreme values: how to avoid clipping</h1>
+<p class="sub">A LUT that works directly on YUV can give colours that are no legal RGB. This study sends extreme values through every way we know to prevent that, and measures what each way costs. 8 LUTs, 10 bit, 4:2:0, 1920 x 1080.</p>
+
+<h2>Result</h2>
+<ul>
+<li><b>Only a strict limiter keeps every pattern legal</b> in 4:2:0. The better of the two is 1c, now <code>limit=2</code> in the plugin: as legal as 1b, but it adds no colour error of its own.</li>
+<li><b>On real frames it costs little</b>: 0.1 dB on average, 0.45 dB at worst (HLG to BT.709), measured on the picture as a screen clips it. The RGB way with bilinear chroma is 1.7 dB worse than YuvLut.</li>
+<li><b>On hard, saturated edges it does cost something</b>: dark pixels next to bright colours become lighter, a yellow line on black gets a halo.</li>
+<li><b>Very saturated colours were wrong, and <code>exact=4</code> repairs that.</b> With PQ to BT.709, YuvLut is off by up to 26 % of the range at the edge of legal RGB (99.9 % of the patches are better). The other 7 LUTs stay below 9 %. A limiter cannot repair it, the new option does: at most 0.9 % for all 8 LUTs and every input. Our real frames do not contain such colours.</li>
+<li><b>EBU R 103 is no problem with real frames</b>, whatever the way, even with 1.8 times the saturation. On the synthetic patterns YuvLut and the LUTs without a limiter can fail where the source passes: 2.4 % of the edge picture instead of the allowed 1 %, with PQ to BT.709.</li>
+</ul>
+<p>How each problem was found and solved: <a href="#obstacles">The obstacles, one by one</a>.</p>
+<h3>Which one to take</h3>
+<ul>
+<li><b>Last step before delivery:</b> <code>limit=2</code>.</li>
+<li><b>More processing follows, or a legalizer at the end:</b> <code>limit=0</code>. R 103 also advises against legalising before all processing is done.</li>
+<li><b>Graphics, test signals or very saturated colours, above all from PQ:</b> add <code>exact=4</code>.</li>
+</ul>
+
+<h2>All ways at a glance</h2>
+<p>Worst of the 8 LUTs; the dB columns are means. A tick means: at most 1 % outside legal RGB.</p>
+{{OVERVIEW}}
+<p class="small">The RGB way uses the same <code>.cube</code> file as the reference, so its colour error on flat colours is only rounding. "Seen on a screen" is the PSNR of the R'G'B' picture after a screen has cut everything outside 0 to 100 %, against the LUT applied at 4:4:4. Higher is better.</p>
+
+<h2>The ways</h2>
+<ul>
+<li><b>RGB way</b>: 4:2:0 to RGB with bilinear chroma, the <code>.cube</code> in float, back to 4:2:0.</li>
+<li><b>YuvLut</b>: the plugin as it is. Curve + matrix + correction, grids of 17 x 49 x 49.</li>
+<li><b>YuvLut, exact=4</b>: the same, but where the tables are more than 4 codes off, the pixel is computed from the <code>.cube</code>.</li>
+<li><b>1a limit chroma</b> (<code>limit=1</code>): after the LUT, chroma samples that are illegal with the luma around them lose saturation.</li>
+<li><b>1b strict, towards grey</b>: 1a, then the luma of every pixel that is still illegal is moved to the nearest legal value.</li>
+<li><b>1c strict, RGB clip</b> (<code>limit=2</code>): like 1b, but the illegal chroma sample gets the chroma of its colour clipped in RGB.</li>
+<li><b>2a plain 65 LUT</b>: a normal 65 x 65 x 65 grid on YUV, values read from the <code>.cube</code>. <b>2b</b>: the same size, fitted to the LUT, grid points clipped to legal RGB.</li>
+<li><b>3 penalty in the fit</b>: YuvLut's tables, but illegal results are punished when they are computed.</li>
+</ul>
+<p><b>Excursion</b>: how far R', G' or B' lies outside 0 to 100 %, in % of the range. If nothing else is said, chroma is scaled up bilinearly, as many players do.</p>
+
+<section><div id="bar"><label>LUT for the charts below: <select id="lut"></select></label></div>
+
+<h2>Flat colours</h2>
+<p>32400 patches of 8 x 8 pixels per set, so that subsampling plays no role: this is the LUT alone.</p>
+<div class="btns" id="sets"></div>
+<div class="two"><div><h3>Largest excursion, % of range</h3><div id="f0"></div></div><div><h3>Colour error, 99.9 % of the patches are better, % of range</h3><div id="f1"></div></div></div>
+<p>A plain 65 LUT, fitted or not, never leaves legal RGB by more than rounding, whatever goes in. YuvLut does: by up to 24 % from legal colours and 59 % from illegal ones, both with PQ to BT.709. The penalty makes that smaller but not zero. With <code>exact=4</code> it is below 1 %.</p>
+<p>The right chart shows why 1b was replaced. It removes saturation until the colour fits, even when the luma is what is wrong, and so makes the error bigger: 43 % instead of 26 % at the edge of legal RGB. 1c stays at YuvLut's own error. Only <code>exact=4</code> makes that error small.</p>
+
+<h2>Saturation from grey to 150 %</h2>
+<p>24 hues at 5 brightness levels. 100 % is the edge of legal RGB, more is an illegal source. The line shows the worst of the 120 colours.</p>
+<h3>Largest excursion, % of range</h3><div class="leg" id="sl"></div><div id="sat"></div>
+<p>With PQ to BT.709, YuvLut leaves legal RGB long before the source reaches 100 %. With the other LUTs it stays below 5 %, and with BT.709 to HLG or PQ nothing happens at all, because the result lies well inside the larger colour space.</p>
+
+<h2>Grey, from below black to above white</h2>
+<p>All codes from 4 to 1019. Nominal black is 64, white 940. The <code>.cube</code> cuts everything outside, and so do all ways here: no way keeps super-whites.</p>
+<h3>Luma error, 10 bit codes</h3><div class="leg" id="gl"></div><div id="grey"></div>
+<p>YuvLut is exact on grey (rounding only), because its curve is the LUT on the grey axis. This is the weak side of the alternatives: the plain 65 LUT is off by up to 3 codes, the fitted one by up to 11, close to black or white.</p>
+
+<h2>Hard edges and thin lines between extreme colours</h2>
+<p>9 colours, each against each other, as edge, as 1 and 2 pixel line and as 1 pixel chequer, at both positions of the chroma samples: 792 patterns.</p>
+<div class="btns" id="em"></div>
+<div class="two"><div><h3>Largest excursion per colour pair, % of range</h3><div class="heat" id="h0"></div><p class="small">Row: first colour, column: second colour. Worst of the 11 shapes.</p></div><div><h3>Largest luma change at the edges, % of range</h3><div class="heat" id="h1"></div><p class="small">Against the LUT at 4:4:4. Four edge shapes, without the lines.</p></div></div>
+<p>Here subsampling makes the illegal pixels: look at "LUT at 4:4:4, subsampled once", which has no error of its own and still goes up to 71 % outside. So no LUT, however good, can solve it. Only the strict limiters show zeros on the left, and the right side shows their price: single pixels change by up to 74 % of the range. But without a limiter it is up to 64 % too, because 4:2:0 cannot hold such an edge.</p>
+
+</section>
+<h2>What it looks like</h2>
+<div class="btns" id="pm"></div><div class="btns" id="pk"></div>
+<figure><div class="scroll"><div><div class="names"><span>black, blue</span><span>white, red</span><span>yellow, blue</span><span>red, cyan</span><span>green, magenta</span><span>yellow line</span><span>blue line</span><span>chequer</span></div><img id="pe" alt="Enlarged edges between extreme colours" width="1656" height="200"></div></div><figcaption>Test patterns, 20 x 20 pixels each, enlarged. The LUT is chosen here: <select id="pl"><option value="pq">PQ to BT.709</option><option value="hlg">HLG to BT.709</option></select></figcaption></figure>
+<figure><img id="pr" alt="Crop of a real frame, enlarged" width="960" height="540"><figcaption><span id="pc"></span> Crop of 160 x 90 pixels with the most illegal pixels of all HLG frames, HLG to BT.709. In the map, orange is more than 1 % outside, red more than 5 %.</figcaption></figure>
+<p>In the real crop the limiter makes the dark leaves a little lighter and the texture flatter. Without it a screen clips those pixels itself, and the picture keeps more contrast.</p>
+
+<h2>Why the limiter makes a halo</h2>
+<p>A yellow line, 1 pixel wide, on black, with PQ to BT.709:</p>
+<div class="row"><figure><img src="images/why_halo_truth.png" alt="Yellow line on black, LUT at 4:4:4" width="320" height="240"><figcaption>LUT at 4:4:4</figcaption></figure><figure><img src="images/why_halo_yuv.png" alt="The same line with YuvLut: almost black beside the line" width="320" height="240"><figcaption>YuvLut, as a screen shows it</figcaption></figure><figure><img src="images/why_halo_lim3.png" alt="The same line with limit=2: dark yellow beside the line" width="320" height="240"><figcaption>YuvLut, <code>limit=2</code></figcaption></figure></div>
+{{HALO}}
+<p>In 4:2:0 two pixels in a row share one chroma sample, and the player blends between the samples. So the black pixels beside the line get half of the yellow. Black with yellow chroma is no real colour: blue would have to be at -35 %.</p>
+<ul><li><b>Without the limiter</b> the screen cuts only blue, to 0. Red and green stay at 3 to 4 %: almost black, and nobody sees it.</li>
+<li><b>With the limiter</b> blue has to reach 0 in the file. The chroma belongs to the neighbours too, so luma is all that can be changed for a single pixel. Luma lifts red, green and blue together: blue ends at 0, red and green at 26 %. That is the halo.</li></ul>
+<p>The line itself loses some colour too, because its chroma sample was illegal for the dark pixels around it. This is the price of a legal file in 4:2:0, not a fault in the limiter: less luma would be illegal, less chroma would make the line paler still.</p>
+<p>The same happens in dark, saturated texture. Here are 48 x 36 pixels of leaves, HLG to BT.709:</p>
+<div class="row"><figure><img src="images/why_leaves_truth.png" alt="Leaves, LUT at 4:4:4" width="384" height="288"><figcaption>LUT at 4:4:4</figcaption></figure><figure><img src="images/why_leaves_yuv.png" alt="Leaves with YuvLut" width="384" height="288"><figcaption>YuvLut, as a screen shows it</figcaption></figure><figure><img src="images/why_leaves_lim3.png" alt="Leaves with limit=2, dark spots are lighter" width="384" height="288"><figcaption>YuvLut, <code>limit=2</code></figcaption></figure></div>
+<p>The dark spots between the leaves get lighter (the darkest 5 % of the pixels go from 17 to 20 %), the contrast drops by 12 %. It is part of the crop above, the one with the most illegal pixels.</p>
+
+<section><h2>Why YuvLut gets some colours wrong, and how <code>exact</code> repairs it</h2>
+<p>The <code>.cube</code> for PQ to BT.709 has cliffs. Green and blue stay at 100 % here, only red rises, from cyan to white:</p>
+<h3>Red after the LUT, %</h3><div class="leg" id="cl"></div><div id="cliff"></div>
+<p>BT.709 cannot show the strong cyan of BT.2020, so the LUT sets red to 0. Almost at white it jumps to 98 %, while the input moves by only 2 to 3 %. YuvLut stores a grid of 17 x 49 x 49 points and blends between them. A cliff inside a cell becomes a ramp, and everything beside the cliff is wrong. Bigger grids make the ramp shorter but do not remove it: with 33 x 65 x 65 points the error was still 20 %, not 25 %.</p>
+<p>The side of the RGB cube with green at 100 %. Red rises to the right, blue upwards:</p>
+<div class="row"><figure><img src="images/why_plane_cube.png" alt="Result of the cube: sharp borders between green, cyan, yellow and white" width="300" height="300"><figcaption>the <code>.cube</code></figcaption></figure><figure><img src="images/why_plane_yuv.png" alt="Result of YuvLut: uneven borders" width="300" height="300"><figcaption>YuvLut: the borders are uneven</figcaption></figure><figure><img src="images/why_plane_yuv_err.png" alt="Error of YuvLut: bright lines along the borders" width="300" height="300"><figcaption>error of YuvLut, dark 0 %, light 50 %</figcaption></figure><figure><img src="images/why_plane_ex_err.png" alt="Error with exact=4: nothing visible" width="300" height="300"><figcaption>error with <code>exact=4</code>: at most 0.5 %</figcaption></figure></div>
+<p>The height of the cliffs decides how wrong a LUT gets:</p>
+{{STEEP}}
+<p><b>The repair:</b> when the filter starts, <code>exact=4</code> compares every cell of its tables with the <code>.cube</code>. Cells that are more than 4 codes (of 1023) off anywhere get a mark. Pixels that fall into a marked cell are computed from the <code>.cube</code> itself, all others stay as fast as before. Nothing is scaled up or down for that, so the good chroma of YuvLut stays. A UHD frame then takes 16 to 28 ms instead of about 15 on one CPU thread, depending on LUT and picture; the RGB way needs 38. Details: <a href="#o4">obstacle 4</a>.</p>
+<p><b>The primaries of the neutral LUT</b> have the same reason. A pure primary is a corner of legal RGB. Behind the corner the <code>.cube</code> stays constant, so the values have a kink there, and the cell blends across it: 5 codes off. 10 % further inside it is only 0.3 codes. With <code>exact=4</code> the corners are right.</p>
+<p><b>Does it matter in practice?</b> In our real PQ frames no pixel comes near the cliffs: the largest error there is 0.7 %, with or without <code>exact</code> nothing to see. It matters for graphics and test signals: very bright and very saturated. <code>exact</code> does not make the result legal at edges, that is still the job of <code>limit=2</code>. Both work together.</p>
+</section>
+
+<h2 id="obstacles">The obstacles, one by one</h2>
+<p>What stood in the way, how we solved it, and what is left. First the way of a picture through the filter with both options on:</p>
+<ol>
+<li><b>When the script loads:</b> the <code>.cube</code> becomes two tables, one for luma and one for chroma, in about 0.1 s. With <code>exact</code>, every cell is then compared with the <code>.cube</code> and marked if it is too far off (0.01 s).</li>
+<li><b>Luma and chroma through the tables</b>, 16 pixels at a time. Pixels in marked cells get their value from the <code>.cube</code> instead.</li>
+<li><b>Limiter, step 1:</b> chroma samples that are illegal at their own position are changed.</li>
+<li><b>Limiter, step 2:</b> luma of the pixels that are still illegal is changed.</li>
+</ol>
+
+<h3>1. Most of the YUV cube is not a colour</h3>
+<p><b>Problem.</b> Every R'G'B' colour has a YUV value, but only about a quarter of the YUV values is an R'G'B' colour. The legal ones form a tilted box. The picture shows a cut through it for BT.709 at V = 0: the brighter or darker the pixel, the less chroma is allowed.</p>
+<div id="slice" style="max-width:760px"></div>
+<p><b>Why YuvLut can leave the box.</b> A plain YUV LUT mixes finished colours from its grid points. The box has no dents, so a mixture of points in the box stays in the box. YuvLut adds three parts instead: a curve, a matrix and a correction. That makes it small and exact on grey, but a sum has no such guarantee.</p>
+<p><b>What we tried.</b> Punishing illegal results when the tables are computed (3) helps a little. A plain LUT with legal grid points (2a, 2b) solves it for flat colours, but is worse on grey and does not help with obstacle 2.</p>
+<p><b>Solution.</b> Check the finished picture instead of the table: the limiter. It also catches what the next obstacle adds.</p>
+
+<h3>2. In 4:2:0 even a perfect LUT makes illegal pixels</h3>
+<p><b>Problem.</b> Four luma pixels share one chroma sample, and the player blends between the samples. At an edge, pixels get chroma that was never theirs. A limiter that looks at each pixel alone cannot change chroma for one pixel without changing its neighbours.</p>
+<p><b>Solution.</b> Two steps, in this order. Here with the numbers of the yellow line above:</p>
+<ol>
+<li><b>Chroma at its own position.</b> The luma around the sample is averaged with the weights 1-2-1: (0.01 + 2 x 0.93 + 0.01) / 4 = 0.47. With this luma the chroma of the line (U = -0.38) would need blue at -24 %. The colour is clipped in R'G'B' and turned back: U becomes -0.26. This is the same rule that the RGB way follows by itself, because its R'G'B' is clipped before chroma is scaled down.</li>
+<li><b>Luma of every pixel.</b> Chroma is scaled up the way a bilinear player does it. The black pixel beside the line gets half, U = -0.13. For this chroma the smallest legal luma is 0.24, so luma goes from 0.01 to 0.24. The line has 0.93, that is legal, it stays.</li>
+</ol>
+<p>In the picture above, the orange arrows show the black pixel, the green one the line.</p>
+<p><b>Why step 2 always finds a solution.</b> A chroma value is possible if the largest and the smallest of R'-Y', G'-Y' and B'-Y' are no more than 1 apart. Then some luma fits. After step 1 this is true for every sample, and blending between samples cannot make that distance larger. So every pixel has a legal luma.</p>
+<p><b>Why step 1 is needed.</b> With step 2 alone the halo would be stronger: 35 % instead of 26 %.</p>
+<p><b>Details that mattered.</b> New chroma values are rounded towards grey, new luma values towards the inside, otherwise rounding makes pixels illegal again. And step 2 may only start when step 1 is finished for the rows around it, because it needs their final chroma. With several threads the filter therefore finishes one step for the whole picture before it starts the next.</p>
+<p><b>What is left.</b> The halo, and the flatter dark texture. It is the price of the promise, not a fault that more work would remove.</p>
+
+<h3>3. The first limiter made wrong colours worse</h3>
+<p><b>Problem.</b> The first version (1b) took saturation away until the colour fitted. That keeps the hue, and looked fine on real frames. This study showed the weak point: if the <i>luma</i> is wrong, much too dark for example, a saturated colour fades to grey although its chroma was right. The error at the edge of legal RGB rose from 26 to 43 %.</p>
+<p><b>Solution.</b> Clip red, green and blue one by one and compute chroma from the result (1c). A channel that is right stays right. The error stays what it was, and real frames and speed measure the same as before.</p>
+
+<h3 id="o4">4. Cliffs in the LUT</h3>
+<p><b>Problem.</b> Just explained above: between two grid points YuvLut knows only a straight line, the <code>.cube</code> has a cliff there.</p>
+<p><b>First try: bigger grids.</b> PQ to BT.709, colours at the edge of legal RGB:</p>
+{{GRIDS}}
+<p>The mean gets a little better, the worst colours do not. The large grids can even be worse. The likely reason: many cells then hold few sample colours or none, so the fit is free to go astray there.</p>
+<p><b>Solution: use the <code>.cube</code> where the table is wrong.</b> The idea is that only few pixels need it, so only few pixels pay for it.</p>
+<ul>
+<li><b>Finding the cells.</b> Each table has 16 x 48 x 48 = 36 864 cells. In each one, 6 x 6 x 6 = 216 colours are computed both ways, corners and borders included. If one of them is off by more than the allowed number of codes, the cell is marked.</li>
+<li><b>Where the mark is kept.</b> In the lowest bit of the first number of the cell. This number is loaded for every pixel anyway, so the test costs almost nothing, and the bit is worth only 1/256 of an 8 bit code.</li>
+<li><b>At run time</b> 16 pixels are computed together. If none is in a marked cell, the filter goes on. If one is, all 16 are computed from the <code>.cube</code> and only the marked ones are replaced. The chroma for that is taken from the same samples at the same position, so nothing is resampled and the picture does not get softer.</li>
+</ul>
+<p><b>Which number to choose?</b> All 8 LUTs; errors are the worst LUT, the other columns go from the best to the worst LUT:</p>
+{{TOLS}}
+<p>With <code>exact=4</code>, 16 to 60 % of the cells are marked, but the real pixels are mostly elsewhere, because many of those cells hold colours that hardly occur in pictures. That is why it works. <code>exact=4</code> is a good middle: below 1 % error, and at most twice the time. Below 2 the time rises quickly and the error is already small.</p>
+<p><b>What is left.</b> At the border between a marked and an unmarked cell the result can jump by up to the chosen number: with <code>exact=4</code> that is one step in 8 bit. We have not searched for visible steps in smooth gradients yet.</p>
+
+<h3>5. The repair did not work at first: an old bug</h3>
+<p><b>Problem.</b> Tested on the tables, <code>exact=4</code> left 0.9 % error. In the finished filter it was 17 %, only with PQ to BT.709 and only in luma.</p>
+<p><b>Reason.</b> The fast path adds the correction in 16 bit, and that can hold at most 58 % of the range. A strong blue needs more: for its luma the curve says 80 %, but BT.709 blue has only 7 %. Everything above 58 % was cut off. The cells were good, so they had no mark, but the sum was wrong. The bug was in the normal path since the first version, hidden behind the larger error of the cliffs.</p>
+<p><b>Solution.</b> The correction is added in two halves. Each half fits into 16 bit, and the sum is right. In our real frames not a single value changed, with any LUT. A new test now sends 32 400 random colours, legal or not, through the fast and the exact float path: they agree within 1 code.</p>
+
+<h3>6. A shortcut between two chroma samples</h3>
+<p><b>Problem.</b> In colour noise, the fast path and the float path still differ. To save time, the fast path looks up the table position for each chroma <i>sample</i> and blends the positions. The float path blends chroma and then looks up the position. Because the grid points are not evenly spaced, this is not the same when neighbours have very different colours.</p>
+<p><b>Decision.</b> We kept it. Against the LUT at 4:4:4 the fast path is between 0.1 dB worse and 0.15 dB better in noise, about the same on hard edges, and the same on real frames. <code>precise=true</code> uses the float path for those who want to compare.</p>
+
+<h3>7. The player decides too</h3>
+<p><b>Problem.</b> The limiter has to know how chroma will be scaled up. It assumes bilinear. Sharper scalers overshoot, and then pixels are illegal again, see the next table.</p>
+<p><b>No solution.</b> No file in 4:2:0 can be legal for every scaler. Bilinear is the sensible assumption, and it also covers most of the overshoot of the others: 22 % is left with Lanczos, without the limiter it is 92 %. Only a player that repeats chroma samples without blending brings 71 % back.</p>
+
+<h2>If the player scales chroma differently</h2>
+<p>The strict limiters assume bilinear chroma. These are the same edges and lines with other scalers, worst of 8 LUTs.</p>
+{{UPS}}
+<p>With bicubic or Lanczos scaling up to 22 % comes back, much less than without a limiter. A player that only repeats the chroma samples brings back most of it. The promise of <code>limit=2</code> holds for bilinear chroma only.</p>
+
+<h2>EBU R 103</h2>
+<p>R 103 allows up to 1 % of the picture outside the preferred range (-5 to 105 %) after its measuring filter. Ranges, filter and tolerance are those of our downscaling study. Worst of the 8 LUTs.</p>
+<h3>Outside the preferred range, after the R 103 filter: share of the picture</h3>
+{{R103F}}
+<h3>Outside the nominal range, every single pixel: share of the picture</h3>
+<p class="small">Stricter than R 103: no filter, and half an 8 bit code is enough to count. The mark is set at the same 1 %.</p>
+{{R103N}}
+<p>Real frames and the EBU chart pass with every way. On the edges YuvLut, the 65 LUTs and the penalty are above 1 %, the source and the RGB way are not: these ways compute chroma from the averaged luma, and across an edge that average is a colour that was never there. On the coarse noise even the source is slightly above the limit, and the ways without a limiter clearly. Both strict limiters and the RGB way with limiter give zero in every scene.</p>
+
+<h2>Seen on a screen</h2>
+<p>PSNR in dB of the R'G'B' picture after clipping, against the LUT at 4:4:4. Mean of the 8 LUTs, higher is better.</p>
+{{SEEN}}
+<p>The limiters lose at most 0.1 to 0.5 dB on average here. The RGB way loses 1.7 dB on the real frames, 1.2 to 1.4 dB on chart and noise and 0.5 dB on the edges, because it scales chroma up and down once more. With another chroma scaler it would do better: our first tests found less distance with Lanczos.</p>
+
+<h2>EBU Tech 3384 chart with a neutral LUT</h2>
+<p>The chart of our ScalerChart plugin goes through the real AviSynth+ plugins with a LUT that changes nothing, then ScalerAnalyze judges it. Everything it finds comes from the way itself.</p>
+{{CHART}}
+<p>Detail and all gratings pass everywhere. Two things do not:</p>
+<ul><li><b>Levels:</b> even with a neutral LUT, YuvLut moves the pure primaries by up to 4.75 codes (limit: 1). The RGB way and <code>exact=4</code> are exact here. Together with <code>limit=2</code> it is 1.3 codes: the limiter moves a primary that rounding puts just outside.</li>
+<li><b>Dark and bright pixels at colour edges:</b> no way passes. YuvLut has fewer than the RGB way (11 against 17 % dark), the strict limiter has the most (22 %). That is its price in one number.</li></ul>
+
+<h2>What this study does not say</h2>
+<ul>
+<li>The colour reference is the <code>.cube</code> itself with tetrahedral interpolation, not the exact formula behind it.</li>
+<li>Errors are in % of the R'G'B' range, not in units of visible difference. Close to black, a large number can be a small difference for the eye. No viewing test was made.</li>
+<li>13 real frames from 4 clips. Limited range only. All patterns in 4:2:0 with left chroma; 4:2:2 was measured with the real frames (README) and the EBU chart.</li>
+<li>Between two chroma samples the fast path blends positions in its tables instead of chroma. That costs at most 0.15 dB in colour noise and nothing in real frames.</li>
+<li>The limiter was not tested on moving pictures. Each frame is handled alone.</li>
+</ul>
+<h2>Measure it yourself</h2>
+<p><code>tools/extreme.py</code> measures (about 2.5 minutes for all LUTs, 8 at a time), <code>tools/identity_chart.py</code> runs the EBU chart, <code>tools/extreme_pictures.py</code> and <code>tools/extreme_why.py</code> make the pictures, <code>tools/exact_cost.py</code> measures what <code>exact</code> costs, <code>tools/extreme_page.py</code> builds this page. The chart for <code>extreme.py</code> comes from ScalerChart: 1920 x 1080, 4:4:4, 16 bit, saved as <code>work/extreme/chart.raw</code>.</p>
+</main><div id="tip"></div>
+<script>
+const S={{DATA}};
+const $=i=>document.getElementById(i),tip=$('tip'),name=Object.fromEntries(S.methods);let lut=S.luts[0][0],set='surface',em='yuv',pm='yuv',pk='';
+const show=(e,t)=>{tip.textContent=t;tip.style.display='block';const w=tip.offsetWidth;tip.style.left=Math.min(e.clientX+14,innerWidth-w-8)+'px';tip.style.top=(e.clientY+16)+'px'},hide=()=>tip.style.display='none';
+function btns(id,items,get,put){const d=$(id);d.innerHTML='';for(const[k,t]of items){const b=document.createElement('button');b.textContent=t;b.className=k===get()?'on':'';b.setAttribute('aria-pressed',k===get());b.onclick=()=>{put(k);btns(id,items,get,put);draw()};d.append(b)}}
+const ticks=m=>{const p=10**Math.floor(Math.log10(m||1));const s=[1,2,5,10].map(k=>k*p/5).find(s=>m/s<=5)||p*2;const r=[];for(let v=0;v<=m*1.0001+s*.999;v+=s)r.push(+v.toFixed(6));return r};
+function bars(id,i){const d=S.d[lut].flat[set],W=560,h=26,x0=170,t=ticks(Math.max(1,...S.methods.map(([q])=>d[q][i]))),mx=t[t.length-1],X=v=>x0+(W-x0-50)*v/mx,H=S.methods.length*h+24;
+let s=`<svg viewBox="0 0 ${W} ${H}" role="img">`;for(const v of t)s+=`<line x1="${X(v)}" x2="${X(v)}" y1="0" y2="${H-20}" stroke="#303030"/><text x="${X(v)}" y="${H-5}" text-anchor="middle">${v}</text>`;
+S.methods.forEach(([q,n],k)=>{const v=Math.max(0,d[q][i]),y=k*h+5,w=X(v)-x0,r=Math.min(4,w);s+=`<text class="v" x="${x0-8}" y="${y+13}" text-anchor="end">${n}</text><path d="M${x0} ${y}h${w-r}q${r} 0 ${r} ${r}v${16-2*r}q0 ${r} ${-r} ${r}h${-(w-r)}z" fill="#338ced"/><text class="v" x="${X(v)+6}" y="${y+13}">${v.toFixed(1)}</text><rect data-t="${n}\nlargest excursion ${d[q][0].toFixed(2)} %\ncolour error 99.9 %: ${d[q][1].toFixed(2)} %, largest ${d[q][2].toFixed(1)} %\npatches more than 1 % illegal: ${d[q][3].toFixed(2)} %" x="0" y="${y-5}" width="${W}" height="${h}" fill="transparent"/>`});
+$(id).innerHTML=s+'</svg>';$(id).querySelectorAll('rect').forEach(r=>{r.onmousemove=e=>show(e,r.dataset.t);r.onmouseleave=hide})}
+function lines(id,leg,x,ser,o){const W=1160,H=300,l=48,b=34,all=ser.flatMap(s=>s.y);let lo=Math.min(0,...all),hi=Math.max(1,...all);const t=ticks(Math.max(hi,-lo));const T=[...(lo<0?t.slice(1).map(v=>-v).reverse():[]),...t].filter(v=>v>=lo-(t[1]-.001)&&v<=hi+(t[1]-.001));lo=T[0];hi=T[T.length-1];
+const X=v=>l+(W-l-24)*(v-x[0])/(x[x.length-1]-x[0]),Y=v=>8+(H-b-8)*(hi-v)/(hi-lo||1);let s=`<svg viewBox="0 0 ${W} ${H}" role="img">`;for(const v of T)s+=`<line x1="${l}" x2="${W-12}" y1="${Y(v)}" y2="${Y(v)}" stroke="#303030"/><text x="${l-8}" y="${Y(v)+4}" text-anchor="end">${v}</text>`;
+for(const[v,n]of o.marks)s+=`<line x1="${X(v)}" x2="${X(v)}" y1="8" y2="${H-b}" stroke="#555"/><text x="${X(v)+5}" y="18">${n}</text>`;for(const v of o.xt)s+=`<text x="${X(v)}" y="${H-14}" text-anchor="middle">${v}${o.u}</text>`;
+for(const q of ser)s+=`<path fill="none" stroke="${q.c}" stroke-width="2" stroke-linejoin="round" d="${q.y.map((v,i)=>(i?'L':'M')+X(x[i]).toFixed(1)+' '+Y(v).toFixed(1)).join('')}"/>`;
+s+=`<line class="c" y1="8" y2="${H-b}" stroke="#9c9c9c" visibility="hidden"/></svg>`;const d=$(id);d.innerHTML=s;$(leg).innerHTML=ser.map(q=>`<span><i style="background:${q.c}"></i>${q.n}</span>`).join('');const v=d.firstChild,c=v.querySelector('.c');
+v.onmousemove=e=>{const r=v.getBoundingClientRect(),p=(e.clientX-r.left)*W/r.width;let i=0;x.forEach((a,k)=>{if(Math.abs(X(a)-p)<Math.abs(X(x[i])-p))i=k});c.setAttribute('x1',X(x[i]));c.setAttribute('x2',X(x[i]));c.setAttribute('visibility','visible');show(e,o.h(x[i])+'\n'+ser.map(q=>q.n+': '+q.y[i].toFixed(2)).join('\n'))};v.onmouseleave=()=>{hide();c.setAttribute('visibility','hidden')}}
+const ramp=['#222b35','#0e3d7e','#1757ac','#2370cd','#338ced','#6aabf1','#9dc8f7'],lim=[1,5,15,30,50,70];
+function heat(id,a,what){const C=S.col,d=$(id);let s='<div class="h"></div>'+C.map(c=>`<div class="h">${c}</div>`).join(''),i=0;d.style.gridTemplateColumns=`60px repeat(${C.length},minmax(0,1fr))`;
+for(const p of C){s+=`<div class="h">${p}</div>`;for(const q of C){if(p===q){s+='<div></div>';continue}const v=Math.max(0,a[i++]),k=lim.filter(l=>v>l).length;s+=`<div style="background:${ramp[k]};color:${k>3?'#0b0b0b':'#efefef'}" data-t="${p} against ${q}\n${what}: ${v.toFixed(1)} %">${v.toFixed(0)}</div>`}}
+d.innerHTML=s;d.querySelectorAll('[data-t]').forEach(r=>{r.onmousemove=e=>show(e,r.dataset.t);r.onmouseleave=hide})}
+function draw(){const d=S.d[lut];bars('f0',0);bars('f1',1);const oth=S.methods.map(m=>m[0]).filter(q=>q!=='yuv'&&q!=='pen');
+lines('sat','sl',d.sat.x,[{n:'YuvLut',c:'#338ced',y:d.sat.yuv},{n:'3 penalty in the fit',c:'#e76624',y:d.sat.pen},{n:'all other ways (worst of them)',c:'#00a888',y:d.sat.x.map((_,i)=>Math.max(...oth.map(q=>d.sat[q][i])))}],{marks:[[100,'edge of legal RGB']],xt:[0,25,50,75,100,125,150],u:' %',h:v=>'saturation '+v+' %'});
+lines('grey','gl',d.grey.yuv.map((_,i)=>4+4*i),[{n:'YuvLut, with every limiter and the penalty',c:'#338ced',y:d.grey.yuv},{n:'2a plain 65 LUT',c:'#e76624',y:d.grey.plain},{n:'2b fitted 65 LUT',c:'#00a888',y:d.grey.fit}],{marks:[[64,'black'],[940,'white']],xt:[4,200,400,600,800,1000],u:'',h:v=>'input code '+v});
+heat('h0',d.edges[em].pair,'largest excursion');heat('h1',d.edges[em].dy,'largest luma change');
+$('pe').src=`images/edges_${$('pl').value}_${pm}${pk}.png`;$('pr').src=`images/real_${pm}${pk}.png`;const c=S.crop[pm];$('pc').textContent=`${c[0]} % of the pixels more than 1 % illegal, largest excursion ${c[1]} %.`}
+$('lut').innerHTML=S.luts.map(([k,n])=>`<option value="${k}">${n}</option>`).join('');$('lut').onchange=e=>{lut=e.target.value;draw()};$('pl').onchange=draw;
+btns('sets',[['inside','inside legal RGB'],['surface','edge of legal RGB'],['input 0-5','illegal input, up to 5 %'],['input 5-15','5 to 15 %'],['input 15-40','15 to 40 %'],['input >40','more than 40 %']],()=>set,k=>set=k);
+lines('cliff','cl',S.line.x,[{n:'the .cube (exact=4 lies on it)',c:'#00a888',y:S.line.cube},{n:'YuvLut',c:'#338ced',y:S.line.yuv}],{marks:[],xt:[70,75,80,85,90,95,100],u:' %',h:v=>'red before the LUT '+v+' %'});
+(()=>{const W=760,H=430,X=u=>380+u*640,Y=y=>390-y*340,P=(u,y)=>X(u).toFixed(1)+' '+Y(y).toFixed(1),a=(u,y,v,z,c)=>`<path d="M${P(u,y)}L${P(v,z)}" stroke="${c}" stroke-width="2" marker-end="url(#m${c.slice(1)})"/>`,d=(u,y,c)=>`<circle cx="${X(u)}" cy="${Y(y)}" r="5" fill="${c}" stroke="#191919" stroke-width="2"/>`,t=(u,y,s,x=0,k=0,e='start')=>`<text class="v" x="${X(u)+x}" y="${Y(y)+k}" text-anchor="${e}">${s}</text>`,m=c=>`<marker id="m${c.slice(1)}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="${c}"/></marker>`,o='#e76624',g='#00a888';
+$('slice').innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Cut through legal RGB in the U and Y plane with the two steps of the limiter"><defs>${m(o)}${m(g)}</defs><rect x="${X(-.5)}" y="${Y(1)}" width="640" height="340" fill="#222" stroke="#303030"/><path d="M${P(0,0)}L${P(.4895,.0917)}L${P(0,1)}L${P(-.4895,.9083)}z" fill="#0e3d7e" stroke="#338ced" stroke-width="2"/>
+${t(0,.55,'legal colours',0,0,'middle')}${t(.3,.8,'illegal: blue above 100 %',0,0,'middle')}${t(-.34,.3,'illegal: blue below 0 %',0,0,'middle')}
+${a(-.191,.006,-.136,.006,o)}${a(-.13,.012,-.13,.228,o)}${a(-.382,.925,-.268,.925,g)}${d(-.191,.006,o)}${d(-.13,.242,o)}${d(-.382,.925,g)}${d(-.26,.925,g)}
+${t(-.191,.006,'black pixel beside the line',-10,-3,'end')}${t(-.16,.006,'1',0,-6,'middle')}${t(-.13,.12,'2',-8,4,'end')}${t(-.26,.925,'the line',10,4)}${t(-.325,.925,'1',0,-6,'middle')}
+<text x="${X(0)}" y="${H-6}" text-anchor="middle">U, from -0.5 to 0.5</text><text x="${X(-.5)-8}" y="${Y(1)+10}" text-anchor="end">Y 1</text><text x="${X(-.5)-8}" y="${Y(0)}" text-anchor="end">Y 0</text></svg>`})();
+btns('em',[['ideal','LUT at 4:4:4, subsampled once'],...S.methods],()=>em,k=>em=k);btns('pm',[['truth','LUT at 4:4:4'],['rgb','RGB way'],['yuv','YuvLut'],['lim3','1c strict, RGB clip'],['plain','2a plain 65 LUT']],()=>pm,k=>pm=k);btns('pk',[['','as a screen shows it'],['_map','map of illegal pixels']],()=>pk,k=>pk=k);draw();
+</script></body></html>

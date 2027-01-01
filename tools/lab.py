@@ -10,6 +10,8 @@ D.lab_fit_seconds.restype=C.c_double; D.lab_fit_seconds.argtypes=[P]
 D.lab_bytes.restype=C.c_double; D.lab_bytes.argtypes=[P]
 D.lab_eval444.argtypes=[P,C.c_int]+[P]*6+[C.c_int]; D.lab_eval444.restype=None
 D.lab_420.restype=C.c_double; D.lab_420.argtypes=[P,C.c_int,C.c_int,C.c_int,P,P]+[C.c_int]*6
+D.lab_fit_legal.restype=P; D.lab_fit_legal.argtypes=[P]+[C.c_int]*4+[C.c_float,C.c_int]
+D.lab_420_limit.restype=C.c_double; D.lab_420_limit.argtypes=D.lab_420.argtypes+[C.c_int]
 CURVE,LUMALIN,CHROMAMAT,LSQ,WARP=1,2,4,8,16
 LUTS=os.path.join(ROOT,'third_party','LinearTransformation')
 # name -> (source prefix, matrix in, matrix out, output kind)
@@ -24,6 +26,10 @@ CASES={'BT2020_HLG_to_709':('HLG_BT2020_to_Linear_BT709','hlg_','2020','709','sd
 def lut(name,mi,mo,resample=0):
     h=D.lab_lut(os.path.join(LUTS,name+'.cube').encode(),mi.encode(),mo.encode(),resample); assert h,name; return h
 def fit(h,nyL=33,ncL=17,nyC=33,ncC=17,flags=61,bits=10,samples=0,adapt=.7,ow=.5,of=20.): return D.lab_fit(h,nyL,ncL,nyC,ncC,flags,bits,samples,adapt,ow,of)
+def fit_legal(h,ny=17,nc=49,flags=61,bits=10,weight=0.,iters=6): return D.lab_fit_legal(h,ny,nc,flags,bits,weight,iters)
+D.lab_exact.restype=C.c_double; D.lab_exact.argtypes=[P,P,C.c_float,P]; D.lab_hits.restype=None; D.lab_hits.argtypes=[P]*4+[C.c_int,P]
+def exact(h,m,tol=4.): s=np.zeros(2); t=D.lab_exact(m,h,tol,s.ctypes.data); return m,t,s
+def hits(m,f): f=np.ascontiguousarray(f); s=np.zeros(2); D.lab_hits(m,*[f[i].ctypes.data for i in range(3)],f.shape[1],s.ctypes.data); return s
 def ptr(a): return a.ctypes.data
 def ev(h,rgb,f):
     o=np.empty((3,f.shape[1]),np.float32); f=np.ascontiguousarray(f)

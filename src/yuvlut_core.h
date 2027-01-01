@@ -17,7 +17,10 @@ bool matrixFromName(const std::string& s, Matrix& m);
 // y 0..1, u/v -0.5..0.5 (normalised limited range)
 void evalReference(const Cube& c, const Matrix& in, const Matrix& out, const float* yuv, float* res);
 
-enum : int { F_CURVE = 1, F_LUMALIN = 2, F_CHROMAMAT = 4, F_LSQ = 8, F_WARP = 16, F_CONSTMAT = 32, F_FAST = 1 | 4 | 8 | 16 | 32, F_DEFAULT = F_FAST };
+enum : int { F_CURVE = 1, F_LUMALIN = 2, F_CHROMAMAT = 4, F_LSQ = 8, F_WARP = 16, F_CONSTMAT = 32,
+  F_SHARED = 64,                  // one set of axes for luma and chroma (needs equal grids)
+  F_LEGALNODES = 128,             // clip the grid nodes to legal RGB: with F_SHARED and without curve and matrix every result is legal
+  F_FAST = 1 | 4 | 8 | 16 | 32, F_DEFAULT = F_FAST };
 
 struct FitParams {
   int nyL = 33, ncL = 17;       // luma residual grid:   Y nodes, U/V nodes
@@ -27,17 +30,19 @@ struct FitParams {
   int samples = 1500000;
   float adapt = 0.7f;           // share of the axis density that follows curvature (0 = uniform)
   float oogWeight = 0.5f, oogFalloff = 20.f; // weight of out-of-gamut codes (RGB outside 0..1)
+  float legalWeight = 0; int legalIters = 6; // > 0: penalty for results outside RGB 0..1, refined in this many rounds
 };
 
 struct Grid {
   int ny = 0, nc = 0;
   std::vector<float> py, pu, pv;      // fine code -> grid position
+  std::vector<uint8_t> bad;           // per cell: 1 = too far off, take the cube itself (markExact)
   std::vector<float> cells;           // per cell 8 corners (per channel): order y u v, v fastest
 };
 
-// 16-bit integer version of a model (needs flags F_FAST and at most 65535 cells per grid)
+// 16-bit integer version of a model (no luma-dependent matrix, at most 65 nodes per axis)
 struct Fast {
-  bool ok = false;
+  bool ok = false, wide = false;      // wide: more than 65535 cells, 32-bit cell index
   std::vector<uint32_t> ly;           // fine luma -> curve (16-bit code) | position Q6.10 << 16
   std::vector<uint16_t> lu, lv;       // input chroma code (fine) -> position Q6.10 on the luma grid
   std::vector<uint16_t> cy, cu, cv;   // same for the chroma grid
@@ -46,8 +51,10 @@ struct Fast {
   int shL = 0, shC = 0; int16_t mat[4] = {};
 };
 
+struct RgbPath { Cube cube; Matrix in, out; int fineBits = 13, bits = 10; };
 struct Model {
-  Fast fast;
+  bool exact = false; RgbPath rgb;    // set by markExact
+  Fast fast; Matrix out = {0, 0};
   int bits = 10, fineBits = 13;
   Grid L, C;
   std::vector<float> lum;             // fine code -> {curve, a, b, 0}
@@ -60,13 +67,21 @@ struct Planes { const uint8_t* src[3]; int srcPitch[3]; uint8_t* dst[3]; int dst
 enum Siting { LEFT = 0, TOPLEFT = 1, C422 = 2 }; // 4:2:0 left, 4:2:0 top-left, 4:2:2 (left)
 void buildFast(Model& m);
 void processFast(const Model& m, const Planes& p, int siting, int y0, int y1);
+// Output limiter, in place on dst, each stage over the whole frame before the next one.
+// limitChroma: desaturates until chroma is legal RGB with the luma averaged at its position (what the RGB path guarantees).
+// limitLuma: strict = moves luma until every pixel is legal RGB with bilinearly scaled chroma (needs limitChroma first), else only 0..1.
+// rgbClip: chroma of the colour clipped in RGB instead; that colour has another luma, so limitLuma(strict) has to follow.
+void limitChroma(const Matrix& out, const Planes& p, int siting, bool rgbClip, int y0, int y1);
+void limitLuma(const Matrix& out, const Planes& p, int siting, bool strict, int y0, int y1);
+// Marks the cells whose result is more than tol (10 bit codes) off somewhere. Pixels in them are computed from the cube: same place, same
+// chroma position, so nothing is resampled. Call after fit.
+void markExact(Model& m, const Cube& c, const Matrix& in, float tol);
 void fit(const Cube& c, const Matrix& in, const Matrix& out, const FitParams& p, Model& m);
 
 // kernels on rows of fine codes, output normalised
 void lumaRow(const Model& m, const uint16_t* fy, const uint16_t* fu, const uint16_t* fv, float* y, int n);
 void chromaRow(const Model& m, const uint16_t* fy, const uint16_t* fu, const uint16_t* fv, float* u, float* v, int n);
 
-struct RgbPath { Cube cube; Matrix in, out; int fineBits = 13, bits = 10; };
 void rgbRow(const RgbPath& r, const uint16_t* fy, const uint16_t* fu, const uint16_t* fv, float* y, float* u, float* v, int n);
 
 // rows [y0,y1) of luma, both even for 4:2:0. chromaTaps: 1 = mean luma, 2 = mean +- sigma

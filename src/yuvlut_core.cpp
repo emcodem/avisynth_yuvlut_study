@@ -209,7 +209,7 @@ static void packCells(Grid& g, const std::vector<float>& nodes, int nch) {
 void fit(const Cube& cube, const Matrix& in, const Matrix& out, const FitParams& P, Model& m) {
   auto t0 = std::chrono::steady_clock::now();
   const int threads = (int)std::thread::hardware_concurrency();
-  m.bits = P.bits; m.fineBits = std::min(16, P.bits + 3);
+  m.out = out; m.bits = P.bits; m.fineBits = std::min(16, P.bits + 3);
   const int fb = m.fineBits, FN = 1 << fb, mid = FN / 2;
   auto F = [&](float y, float u, float v, float* o) { float p[3] = {y, u, v}; evalReference(cube, in, out, p, o); };
 
@@ -299,10 +299,10 @@ void fit(const Cube& cube, const Matrix& in, const Matrix& out, const FitParams&
       for (int b = 0; b < DB; b++) D[b] = (1 - P.adapt) + P.adapt * (avg > 0 ? sm[b] / avg : 1);
     }
   }
-  auto build = [&](Grid& g, int ny, int nc, std::vector<double>* d, int ch0, int nch) {
+  if (P.flags & F_SHARED) for (int a = 0; a < 3; a++) for (int b = 0; b < DB; b++) dl[a][b] = dc[a][b] = 0.5 * (dl[a][b] + dc[a][b]);
+  auto build = [&](const std::vector<Sample>& S, Grid& g, int ny, int nc, std::vector<double>* d, int ch0, int nch, std::vector<float>& nodes) {
     g.ny = ny; g.nc = nc;
     g.py = buildAxis(d[0], FN, ny, -1); g.pu = buildAxis(d[1], FN, nc, mid); g.pv = buildAxis(d[2], FN, nc, mid);
-    std::vector<float> nodes;
     if (P.flags & F_LSQ) solveGrid(S, g, ch0, nch, nodes, threads);
     else {
       nodes.resize((size_t)ny * nc * nc * nch);
@@ -318,8 +318,39 @@ void fit(const Cube& cube, const Matrix& in, const Matrix& out, const FitParams&
     }
     packCells(g, nodes, nch);
   };
-  build(m.L, P.nyL, P.ncL, dl, 0, 1);
-  build(m.C, P.nyC, P.ncC, dc, 1, 2);
+  std::vector<float> nL, nC;
+  build(S, m.L, P.nyL, P.ncL, dl, 0, 1, nL);
+  build(S, m.C, P.nyC, P.ncC, dc, 1, 2, nC);
+  if (P.flags & F_LEGALNODES) {                   // mixtures of legal colours are legal, so legal nodes are enough
+    for (size_t i = 0; i < nL.size(); i++) {
+      float p[3] = {nL[i], nC[2 * i], nC[2 * i + 1]}, c[3]; toRgb(out, p, c); for (float& x : c) x = std::clamp(x, 0.f, 1.f);
+      toYuv(out, c, p); nL[i] = p[0]; nC[2 * i] = p[1]; nC[2 * i + 1] = p[2];
+    }
+    packCells(m.L, nL, 1); packCells(m.C, nC, 2);
+  }
+  // --- penalty for illegal results: samples that come out illegal get an extra target, their own result clipped to legal RGB
+  for (int it = 0; it < (P.legalWeight > 0 ? P.legalIters : 0); it++) {
+    std::vector<Sample> Q(S);
+    parallelFor(256, threads, [&](int j) {
+      const int B = 1024; uint16_t f[3][B + 16] = {}; float o[3][B + 16];
+      for (size_t a = S.size() * j / 256, e = S.size() * (j + 1) / 256; a < e; a += B) {
+        int n = (int)std::min<size_t>(B, e - a);
+        for (int i = 0; i < n; i++) for (int k = 0; k < 3; k++) f[k][i] = S[a + i].f[k];
+        lumaRow(m, f[0], f[1], f[2], o[0], n); chromaRow(m, f[0], f[1], f[2], o[1], o[2], n);
+        for (int i = 0; i < n; i++) {
+          float p[3] = {o[0][i], o[1][i], o[2][i]}, c[3], q[3], full[3]; toRgb(out, p, c);
+          float over = 0; for (float& x : c) { over = std::max({over, -x, x - 1}); x = std::clamp(x, 0.f, 1.f); }
+          if (over < 1e-4f) continue;
+          Sample& s = Q[a + i]; toYuv(out, c, q);
+          F(fineToY(s.f[0], fb), fineToC(s.f[1], fb), fineToC(s.f[2], fb), full);   // full - t = the 1D part
+          for (int k = 0; k < 3; k++) s.t[k] = (s.t[k] + P.legalWeight * (q[k] - (full[k] - S[a + i].t[k]))) / (1 + P.legalWeight);
+          s.w *= 1 + P.legalWeight;
+        }
+      }
+    });
+    build(Q, m.L, P.nyL, P.ncL, dl, 0, 1, nL);
+    build(Q, m.C, P.nyC, P.ncC, dc, 1, 2, nC);
+  }
   buildFast(m);
   m.fitSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -374,6 +405,10 @@ void lumaRow(const Model& m, const uint16_t* fy, const uint16_t* fu, const uint1
     __m256 U = _mm256_fmadd_ps(_mm256_cvtepi32_ps(u), cs, co), V = _mm256_fmadd_ps(_mm256_cvtepi32_ps(v), cs, co);
     a = _mm256_fmadd_ps(d, V, _mm256_fmadd_ps(b, U, a));
     _mm256_storeu_ps(o + x, _mm256_add_ps(a, trilin(m.L.cells.data(), c, 8, 0)));
+    if (m.exact) {
+      int hit = 0; for (int i = 0; i < 8; i++) hit |= m.L.bad[c.ix[i]] << i;
+      if (hit) { float e[3][8]; rgbRow(m.rgb, fy + x, fu + x, fv + x, e[0], e[1], e[2], 8); for (int i = 0; i < 8; i++) if (hit >> i & 1) o[x + i] = e[0][i]; }
+    }
   });
 }
 void chromaRow(const Model& m, const uint16_t* fy, const uint16_t* fu, const uint16_t* fv, float* ou, float* ov, int n) {
@@ -387,6 +422,10 @@ void chromaRow(const Model& m, const uint16_t* fy, const uint16_t* fu, const uin
       __m256 a, b, d; loadRec4(m.chr.data(), iy, 8, 4 * k, a, b, d);
       a = _mm256_fmadd_ps(d, V, _mm256_fmadd_ps(b, U, a));
       _mm256_storeu_ps((k ? ov : ou) + x, _mm256_add_ps(a, trilin(m.C.cells.data(), c, 16, 8 * k)));
+    }
+    if (m.exact) {
+      int hit = 0; for (int i = 0; i < 8; i++) hit |= m.C.bad[c.ix[i]] << i;
+      if (hit) { float e[3][8]; rgbRow(m.rgb, fy + x, fu + x, fv + x, e[0], e[1], e[2], 8); for (int i = 0; i < 8; i++) if (hit >> i & 1) ou[x + i] = e[1][i], ov[x + i] = e[2][i]; }
     }
   });
 }
@@ -436,6 +475,40 @@ void rgbRow(const RgbPath& r, const uint16_t* fy, const uint16_t* fu, const uint
     Y = _mm256_fmadd_ps(R, Kr, _mm256_fmadd_ps(G, Kg, _mm256_mul_ps(B, Kb)));
     _mm256_storeu_ps(oy + x, Y); _mm256_storeu_ps(ou + x, _mm256_mul_ps(_mm256_sub_ps(B, Y), cu)); _mm256_storeu_ps(ov + x, _mm256_mul_ps(_mm256_sub_ps(R, Y), cv));
   });
+}
+
+void markExact(Model& m, const Cube& cube, const Matrix& in, float tol) {
+  m.exact = false; m.rgb.cube = cube; m.rgb.in = in; m.rgb.out = m.out; m.rgb.fineBits = m.fineBits; m.rgb.bits = m.bits;
+  for (int ch = 0; ch < 2; ch++) {
+    Grid& g = ch ? m.C : m.L; const int K = 6, a = g.ny - 1, b = g.nc - 1;
+    // K codes per cell and axis, first and last included
+    auto codes = [&](const std::vector<float>& p, int n) {
+      std::vector<uint16_t> r((size_t)n * K); int FN = (int)p.size();
+      for (int i = 0; i < n; i++) {
+        int lo = (int)(std::lower_bound(p.begin(), p.end(), (float)i) - p.begin()), hi = (int)(std::lower_bound(p.begin(), p.end(), (float)(i + 1)) - p.begin()) - 1;
+        lo = std::min(lo, FN - 1); hi = std::clamp(hi, lo, FN - 1);
+        for (int k = 0; k < K; k++) r[(size_t)i * K + k] = (uint16_t)(lo + (hi - lo) * k / (K - 1));
+      }
+      return r; };
+    const auto cy = codes(g.py, a), cu = codes(g.pu, b), cv = codes(g.pv, b);
+    g.bad.assign((size_t)a * b * b, 0);
+    parallelFor(a * b, 0, [&](int j) {
+      const int y = j / b, u = j % b; uint16_t f[3][K * K * K + 16]; float o[3][K * K * K + 16], e[3][K * K * K + 16];
+      for (int v = 0; v < b; v++) {
+        int n = 0; for (int i = 0; i < K; i++) for (int k = 0; k < K; k++) for (int l = 0; l < K; l++, n++) f[0][n] = cy[y * K + i], f[1][n] = cu[u * K + k], f[2][n] = cv[v * K + l];
+        for (int i = n; i < n + 8; i++) for (int k = 0; k < 3; k++) f[k][i] = f[k][n - 1];
+        rgbRow(m.rgb, f[0], f[1], f[2], e[0], e[1], e[2], n); float d = 0;
+        if (!ch) { lumaRow(m, f[0], f[1], f[2], o[0], n); for (int i = 0; i < n; i++) d = std::max(d, std::fabs(o[0][i] - e[0][i]) * 876); }
+        else { chromaRow(m, f[0], f[1], f[2], o[1], o[2], n); for (int i = 0; i < n; i++) d = std::max({d, std::fabs(o[1][i] - e[1][i]) * 896, std::fabs(o[2][i] - e[2][i]) * 896}); }
+        g.bad[(size_t)j * b + v] = d > tol;
+      }
+    });
+  }
+  m.exact = true;
+  if (m.fast.ok) {                                // integer path: the mark is bit 0 of the first corner
+    for (size_t i = 0; i < m.L.bad.size(); i++) { int16_t& c = m.fast.cellsL[i * 8]; c = (int16_t)((c & ~1) | m.L.bad[i]); }
+    for (size_t i = 0; i < m.C.bad.size(); i++) { int16_t& c = m.fast.cellsC[i * 16]; c = (int16_t)((c & ~1) | m.C.bad[i]); }
+  }
 }
 
 // ---------------------------------------------------------------- 4:2:0 / 4:2:2 frames
@@ -552,15 +625,21 @@ void processRgb(const RgbPath& r, const Planes& p, int siting, int y0, int y1) {
 void buildFast(Model& m) {
   Fast& F = m.fast; F = Fast(); const int FN = 1 << m.fineBits, mid = FN / 2;
   auto cellsOf = [](const Grid& g) { return (size_t)(g.ny - 1) * (g.nc - 1) * (g.nc - 1); };
-  if (cellsOf(m.L) > 65535 || cellsOf(m.C) > 65535 || m.L.nc > 64 || m.C.nc > 64 || m.L.ny > 64 || m.C.ny > 64) return;
+  if (m.L.nc > 65 || m.C.nc > 65 || m.L.ny > 65 || m.C.ny > 65) return;
+  F.wide = cellsOf(m.L) > 65535 || cellsOf(m.C) > 65535;
   for (int f = 0; f < FN; f += FN / 64) if (m.lum[(size_t)f * 4 + 1] != 0 || m.lum[(size_t)f * 4 + 2] != 0 || m.chr[(size_t)f * 8 + 1] != m.chr[1]) return;
   auto q10 = [](float p, int n) { return (uint16_t)std::clamp((int)std::lrint(p * 1024), 0, (n - 1) * 1024 - 1); };
   auto axis = [&](const std::vector<float>& p, int n) { std::vector<uint16_t> r(FN); for (int i = 0; i < FN; i++) r[i] = q10(p[i], n); return r; };
   auto y16 = [](float y) { return (uint32_t)std::clamp((int)std::lrint((y * 219 + 16) * 256), 0, 65535); };
   auto c16 = [](float c) { return (uint32_t)std::clamp((int)std::lrint((c * 224 + 128) * 256), 0, 65535); };
+  // corrections are signed 16 bit: without a curve the luma grid holds all of 0..1 and has to be centred
+  float mn = 0, mx = 0; for (float x : m.L.cells) { mn = std::min(mn, x); mx = std::max(mx, x); }
+  bool curve = false; for (int i = 0; i < FN; i++) curve |= m.lum[(size_t)i * 4] != 0;
+  const float mean = curve ? 0.f : 0.5f * (mn + mx);
+  std::vector<float> cellsL(m.L.cells); if (mean != 0) for (float& x : cellsL) x -= mean;
   F.ly.resize(FN); F.cofs.resize(FN);
   for (int i = 0; i < FN; i++) {
-    F.ly[i] = y16(m.lum[(size_t)i * 4]) | (uint32_t)q10(m.L.py[i], m.L.ny) << 16;
+    F.ly[i] = y16(m.lum[(size_t)i * 4] + mean) | (uint32_t)q10(m.L.py[i], m.L.ny) << 16;
     F.cofs[i] = c16(m.chr[(size_t)i * 8]) | c16(m.chr[(size_t)i * 8 + 4]) << 16;
   }
   F.lu = axis(m.L.pu, m.L.nc); F.lv = axis(m.L.pv, m.L.nc); F.cy = axis(m.C.py, m.C.ny); F.cu = axis(m.C.pu, m.C.nc); F.cv = axis(m.C.pv, m.C.nc);
@@ -571,7 +650,7 @@ void buildFast(Model& m) {
     for (size_t i = 0; i < c.size(); i++) o[i] = (int16_t)std::lrint(std::clamp(c[i] * k, -16383.f, 16383.f));
     return sh;
   };
-  F.shL = pack(m.L.cells, 219.f * 256, 0, F.cellsL);
+  F.shL = pack(cellsL, 219.f * 256, 0, F.cellsL);
   const float M[4] = {m.chr[1], m.chr[2], m.chr[5], m.chr[6]}; int ms = 0;
   for (float x : M) while (ms < 3 && std::fabs(x) >= 0.999f * (1 << ms)) ms++;
   F.shC = pack(m.C.cells, 224.f * 256, ms, F.cellsC);
@@ -582,14 +661,18 @@ void buildFast(Model& m) {
 typedef __m256i I;
 static inline I lerp16(I a, I b, I t) { return _mm256_add_epi16(a, _mm256_mulhrs_epi16(_mm256_sub_epi16(b, a), t)); }
 static inline I ld(const void* p) { return _mm256_loadu_si256((const I*)p); }
-struct Loc16 { I fy, fu, fv; alignas(32) uint16_t ix[16]; };
-static inline void locate16(I y, I u, I v, int nc, Loc16& l) {
+template <class IX> struct Loc16 { I fy, fu, fv; alignas(32) IX ix[16]; };
+template <class IX> static inline void locate16(I y, I u, I v, int nc, Loc16<IX>& l) {
   const I m = _mm256_set1_epi16(1023), n = _mm256_set1_epi16((short)nc);
   l.fy = _mm256_slli_epi16(_mm256_and_si256(y, m), 5); l.fu = _mm256_slli_epi16(_mm256_and_si256(u, m), 5); l.fv = _mm256_slli_epi16(_mm256_and_si256(v, m), 5);
   I i = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_srli_epi16(y, 10), n), _mm256_srli_epi16(u, 10));
-  _mm256_store_si256((I*)l.ix, _mm256_add_epi16(_mm256_mullo_epi16(i, n), _mm256_srli_epi16(v, 10)));
+  if (sizeof(IX) == 2) { _mm256_store_si256((I*)l.ix, _mm256_add_epi16(_mm256_mullo_epi16(i, n), _mm256_srli_epi16(v, 10))); return; }
+  const I n32 = _mm256_set1_epi32(nc), w = _mm256_srli_epi16(v, 10);
+  auto part = [&](__m128i a, __m128i b) { return _mm256_add_epi32(_mm256_mullo_epi32(_mm256_cvtepu16_epi32(a), n32), _mm256_cvtepu16_epi32(b)); };
+  _mm256_store_si256((I*)l.ix, part(_mm256_castsi256_si128(i), _mm256_castsi256_si128(w)));
+  _mm256_store_si256((I*)(l.ix + 8), part(_mm256_extracti128_si256(i, 1), _mm256_extracti128_si256(w, 1)));
 }
-static inline I trilin16(const int16_t* cells, const Loc16& l, int rec, int off) {
+template <class IX> static inline I trilin16(const int16_t* cells, const Loc16<IX>& l, int rec, int off, I* first = nullptr) {
   I r[8], a[8], b[8];
   const int16_t* base = cells + off;
   for (int i = 0; i < 8; i++) r[i] = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i*)(base + (size_t)l.ix[i] * rec))), _mm_loadu_si128((const __m128i*)(base + (size_t)l.ix[i + 8] * rec)), 1);
@@ -599,6 +682,7 @@ static inline I trilin16(const int16_t* cells, const Loc16& l, int rec, int off)
     b[4*i+2] = _mm256_unpacklo_epi32(a[4*i+1], a[4*i+3]); b[4*i+3] = _mm256_unpackhi_epi32(a[4*i+1], a[4*i+3]);
   }
   for (int i = 0; i < 4; i++) { r[2*i] = _mm256_unpacklo_epi64(b[i], b[i+4]); r[2*i+1] = _mm256_unpackhi_epi64(b[i], b[i+4]); }
+  if (first) *first = r[0];
   I q0 = lerp16(r[0], r[4], l.fy), q1 = lerp16(r[1], r[5], l.fy), q2 = lerp16(r[2], r[6], l.fy), q3 = lerp16(r[3], r[7], l.fy);
   return lerp16(lerp16(q0, q1, l.fv), lerp16(q2, q3, l.fv), l.fu);
 }
@@ -615,7 +699,14 @@ template <class T> static inline void storePix(T* d, I x, int bits, int n) {
   else { alignas(32) uint8_t t[32]; _mm256_store_si256((I*)t, x); memcpy(d, t, n * sizeof(T)); }
 }
 
-template <class T, class TO> static void fastT(const Model& m, const Planes& p, int siting, int y0, int y1) {
+// float results of 16 pixels -> 16-bit codes
+static inline I codes16(const float* s, float sc, float of) {
+  const __m256 S = _mm256_set1_ps(sc * 256), O = _mm256_set1_ps(of * 256);
+  return _mm256_permute4x64_epi64(_mm256_packus_epi32(_mm256_cvtps_epi32(_mm256_fmadd_ps(_mm256_loadu_ps(s), S, O)), _mm256_cvtps_epi32(_mm256_fmadd_ps(_mm256_loadu_ps(s + 8), S, O))), 0xD8);
+}
+static inline I markOf(I first) { return _mm256_srai_epi16(_mm256_slli_epi16(first, 15), 15); }
+
+template <class IX, class T, class TO> static void fastT(const Model& m, const Planes& p, int siting, int y0, int y1) {
   const Fast& F = m.fast; const int w = p.w, cw = w / 2, vs = siting == C422 ? 0 : 1, ch = p.h >> vs, bits = p.bits, fb = m.fineBits, up = fb - bits, W = cw + 48;
   const __m128i upc = _mm_cvtsi32_si128(up); const I x80 = _mm256_set1_epi16((short)0x8000);
   auto src = [&](int pl, int y) { return (const T*)(p.src[pl] + (ptrdiff_t)y * p.srcPitch[pl]); };
@@ -656,9 +747,23 @@ template <class T, class TO> static void fastT(const Model& m, const Planes& p, 
         const I lo = _mm256_set1_epi32(0xFFFF);
         I cv16 = _mm256_permute4x64_epi64(_mm256_packus_epi32(_mm256_and_si256(g0, lo), _mm256_and_si256(g1, lo)), 0xD8);
         I pos = _mm256_permute4x64_epi64(_mm256_packus_epi32(_mm256_srli_epi32(g0, 16), _mm256_srli_epi32(g1, 16)), 0xD8);
-        Loc16 l; locate16(pos, pu2[h], pv2[h], m.L.nc - 1, l);
-        I r = shlSat(trilin16(F.cellsL.data(), l, 8, 0), F.shL);
-        storePix<TO>(d + xx, _mm256_xor_si256(_mm256_adds_epi16(_mm256_xor_si256(cv16, x80), r), x80), p.bitsOut, w - xx);
+        Loc16<IX> l; locate16(pos, pu2[h], pv2[h], m.L.nc - 1, l);
+        I first, q = trilin16(F.cellsL.data(), l, 8, 0, &first), r = shlSat(q, F.shL - (F.shL > 0));
+        I res = _mm256_adds_epi16(_mm256_xor_si256(cv16, x80), r);
+        if (F.shL > 0) res = _mm256_adds_epi16(res, r);   // in two halves: a correction can be larger than the +-0.58 that fit 16 bit
+        res = _mm256_xor_si256(res, x80);
+        if (m.exact) {
+          I hit = markOf(first);
+          if (_mm256_movemask_epi8(hit)) {       // chroma as in fineChroma, at these 16 pixels
+            const T *a = src(1, k), *b = src(1, k2), *e = src(2, k), *g = src(2, k2); const int wa = siting == C422 ? 4 : siting == LEFT ? 3 : 2, wb = 4 - wa, msk = (1 << bits) - 1, dn = bits + 3 - fb;
+            alignas(32) uint16_t f3[3][16]; float o3[3][16]; _mm256_store_si256((I*)f3[0], f); uint32_t tu[9], tv[9];
+            for (int i = 0; i < 9; i++) { int q = std::min((xx >> 1) + i, cw - 1); tu[i] = wa * (a[q] & msk) + wb * (b[q] & msk); tv[i] = wa * (e[q] & msk) + wb * (g[q] & msk); }
+            for (int i = 0; i < 8; i++) { f3[1][2 * i] = (uint16_t)((tu[i] * 2) >> dn); f3[1][2 * i + 1] = (uint16_t)((tu[i] + tu[i + 1]) >> dn); f3[2][2 * i] = (uint16_t)((tv[i] * 2) >> dn); f3[2][2 * i + 1] = (uint16_t)((tv[i] + tv[i + 1]) >> dn); }
+            rgbRow(m.rgb, f3[0], f3[1], f3[2], o3[0], o3[1], o3[2], 16);
+            res = _mm256_blendv_epi8(res, codes16(o3[0], 219, 16), hit);
+          }
+        }
+        storePix<TO>(d + xx, res, p.bitsOut, w - xx);
       }
     }
   }
@@ -690,22 +795,130 @@ template <class T, class TO> static void fastT(const Model& m, const Planes& p, 
     for (int x = cw; x < ((cw + 15) & ~15); x++) { pu[x] = pu[cw - 1]; pv[x] = pv[cw - 1]; py[x] = py[cw - 1]; my[x] = my[cw - 1]; }
     TO *du = (TO*)(p.dst[1] + (ptrdiff_t)k * p.dstPitch[1]), *dv = (TO*)(p.dst[2] + (ptrdiff_t)k * p.dstPitch[2]);
     for (int x = 0; x < cw; x += 16) {
-      Loc16 l; locate16(ld(&py[x]), ld(&pu[x]), ld(&pv[x]), m.C.nc - 1, l);
+      Loc16<IX> l; locate16(ld(&py[x]), ld(&pu[x]), ld(&pv[x]), m.C.nc - 1, l);
       I g0 = _mm256_i32gather_epi32((const int*)F.cofs.data(), _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)&my[x])), 4);
       I g1 = _mm256_i32gather_epi32((const int*)F.cofs.data(), _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)&my[x + 8])), 4);
       const I lo = _mm256_set1_epi32(0xFFFF);
       I ou = _mm256_permute4x64_epi64(_mm256_packus_epi32(_mm256_and_si256(g0, lo), _mm256_and_si256(g1, lo)), 0xD8);
       I ov = _mm256_permute4x64_epi64(_mm256_packus_epi32(_mm256_srli_epi32(g0, 16), _mm256_srli_epi32(g1, 16)), 0xD8);
       I U = _mm256_xor_si256(_mm256_sll_epi16(rowPtr(su, x, cw), to16), x80), V = _mm256_xor_si256(_mm256_sll_epi16(rowPtr(sv, x, cw), to16), x80);
-      I a = _mm256_adds_epi16(_mm256_adds_epi16(_mm256_mulhrs_epi16(U, m0), _mm256_mulhrs_epi16(V, m1)), trilin16(F.cellsC.data(), l, 16, 0));
+      I first, a = _mm256_adds_epi16(_mm256_adds_epi16(_mm256_mulhrs_epi16(U, m0), _mm256_mulhrs_epi16(V, m1)), trilin16(F.cellsC.data(), l, 16, 0, &first));
       I b = _mm256_adds_epi16(_mm256_adds_epi16(_mm256_mulhrs_epi16(U, m2), _mm256_mulhrs_epi16(V, m3)), trilin16(F.cellsC.data(), l, 16, 8));
-      storePix<TO>(du + x, _mm256_xor_si256(_mm256_adds_epi16(_mm256_xor_si256(ou, x80), shlSat(a, F.shC)), x80), p.bitsOut, cw - x);
-      storePix<TO>(dv + x, _mm256_xor_si256(_mm256_adds_epi16(_mm256_xor_si256(ov, x80), shlSat(b, F.shC)), x80), p.bitsOut, cw - x);
+      I ru = _mm256_xor_si256(_mm256_adds_epi16(_mm256_xor_si256(ou, x80), shlSat(a, F.shC)), x80), rv = _mm256_xor_si256(_mm256_adds_epi16(_mm256_xor_si256(ov, x80), shlSat(b, F.shC)), x80);
+      if (m.exact) {
+        I hit = markOf(first);
+        if (_mm256_movemask_epi8(hit)) {
+          uint16_t f3[2][16]; float o3[3][16]; for (int i = 0; i < 16; i++) { int q = std::min(x + i, cw - 1); f3[0][i] = (uint16_t)((su[q] & msk) << up); f3[1][i] = (uint16_t)((sv[q] & msk) << up); }
+          rgbRow(m.rgb, &my[x], f3[0], f3[1], o3[0], o3[1], o3[2], 16);
+          ru = _mm256_blendv_epi8(ru, codes16(o3[1], 224, 128), hit); rv = _mm256_blendv_epi8(rv, codes16(o3[2], 224, 128), hit);
+        }
+      }
+      storePix<TO>(du + x, ru, p.bitsOut, cw - x); storePix<TO>(dv + x, rv, p.bitsOut, cw - x);
     }
   }
 }
-void processFast(const Model& m, const Planes& p, int siting, int y0, int y1) {
-  if (p.bits == 8) p.bitsOut == 8 ? fastT<uint8_t, uint8_t>(m, p, siting, y0, y1) : fastT<uint8_t, uint16_t>(m, p, siting, y0, y1);
-  else p.bitsOut == 8 ? fastT<uint16_t, uint8_t>(m, p, siting, y0, y1) : fastT<uint16_t, uint16_t>(m, p, siting, y0, y1);
+template <class IX> static void fastI(const Model& m, const Planes& p, int siting, int y0, int y1) {
+  if (p.bits == 8) p.bitsOut == 8 ? fastT<IX, uint8_t, uint8_t>(m, p, siting, y0, y1) : fastT<IX, uint8_t, uint16_t>(m, p, siting, y0, y1);
+  else p.bitsOut == 8 ? fastT<IX, uint16_t, uint8_t>(m, p, siting, y0, y1) : fastT<IX, uint16_t, uint16_t>(m, p, siting, y0, y1);
 }
+void processFast(const Model& m, const Planes& p, int siting, int y0, int y1) { m.fast.wide ? fastI<uint32_t>(m, p, siting, y0, y1) : fastI<uint16_t>(m, p, siting, y0, y1); }
+// ---------------------------------------------------------------- limiter
+template <class T> static void toFloat(const T* s, float* d, int n, float sc, float of) {
+  const __m256 S = _mm256_set1_ps(sc), O = _mm256_set1_ps(of); int x = 0;
+  for (; x + 8 <= n; x += 8) {
+    __m256i i = sizeof(T) == 2 ? _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)(s + x))) : _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)(s + x)));
+    _mm256_storeu_ps(d + x, _mm256_fmadd_ps(_mm256_cvtepi32_ps(i), S, O));
+  }
+  for (; x < n; x++) d[x] = s[x] * sc + of;
+  for (; x < n + 24; x++) d[x] = d[n - 1];
+}
+template <class T> static void fromInt(__m256i i, T* d, int n) {   // n = pixels left
+  __m128i p = _mm_packus_epi32(_mm256_castsi256_si128(i), _mm256_extracti128_si256(i, 1)); if (sizeof(T) == 1) p = _mm_packus_epi16(p, p);
+  if (n >= 8) { if (sizeof(T) == 2) _mm_storeu_si128((__m128i*)d, p); else _mm_storel_epi64((__m128i*)d, p); }
+  else { alignas(16) uint8_t t[16]; _mm_store_si128((__m128i*)t, p); memcpy(d, t, n * sizeof(T)); }
+}
+// largest and smallest of R-Y, G-Y, B-Y
+struct Diff { __m256 rv, bu, gr, gb; Diff(const Matrix& m) : rv(_mm256_set1_ps(2 * (1 - m.kr))), bu(_mm256_set1_ps(2 * (1 - m.kb))), gr(_mm256_set1_ps(-m.kr / (1 - m.kr - m.kb))), gb(_mm256_set1_ps(-m.kb / (1 - m.kr - m.kb))) {}
+  void operator()(__m256 u, __m256 v, __m256& mx, __m256& mn) const {
+    __m256 r = _mm256_mul_ps(v, rv), b = _mm256_mul_ps(u, bu), g = _mm256_fmadd_ps(r, gr, _mm256_mul_ps(b, gb));
+    mx = _mm256_max_ps(r, _mm256_max_ps(g, b)); mn = _mm256_min_ps(r, _mm256_min_ps(g, b)); } };
+
+template <class T> static void limChromaT(const Matrix& out, const Planes& p, int siting, bool rgbClip, int y0, int y1) {
+  const int w = p.w, cw = w / 2, vs = siting == C422 ? 0 : 1; const float k8 = (float)(1 << (p.bitsOut - 8)), ys = 1 / (219 * k8), cs = 1 / (224 * k8);
+  std::vector<float> mem((size_t)(w + 64) * 6); float* B[6]; for (int i = 0; i < 6; i++) B[i] = mem.data() + (size_t)(w + 64) * i + 8;
+  const Diff D(out); const __m256 one = _mm256_set1_ps(1), zero = _mm256_setzero_ps(), eps = _mm256_set1_ps(1e-9f), q = _mm256_set1_ps(.25f), h = _mm256_set1_ps(.5f);
+  const __m256 CS = _mm256_set1_ps(224 * k8); const __m256i mid = _mm256_set1_epi32(128 << (p.bitsOut - 8));
+  auto luma = [&](int y, float* d) { toFloat((const T*)(p.dst[0] + (ptrdiff_t)y * p.dstPitch[0]), d, w, ys, -16.f / 219); };
+  for (int k = y0 >> vs; k < y1 >> vs; k++) {
+    float* m = B[3];
+    if (siting == C422) luma(k, m);
+    else {
+      luma(2 * k, B[0]); luma(2 * k + 1, B[1]); if (siting == TOPLEFT) luma(std::max(0, 2 * k - 1), B[2]);
+      for (int x = 0; x < w; x += 8) {
+        __m256 a = _mm256_loadu_ps(B[0] + x), b = _mm256_loadu_ps(B[1] + x);
+        _mm256_storeu_ps(m + x, siting == LEFT ? _mm256_mul_ps(h, _mm256_add_ps(a, b)) : _mm256_fmadd_ps(a, h, _mm256_mul_ps(q, _mm256_add_ps(b, _mm256_loadu_ps(B[2] + x)))));
+      }
+      for (int x = w; x < w + 16; x++) m[x] = m[w - 1];
+    }
+    m[-1] = m[0];
+    T *u = (T*)(p.dst[1] + (ptrdiff_t)k * p.dstPitch[1]), *v = (T*)(p.dst[2] + (ptrdiff_t)k * p.dstPitch[2]);
+    toFloat(u, B[4], cw, cs, -128.f / 224); toFloat(v, B[5], cw, cs, -128.f / 224);
+    for (int x = 0; x < cw; x += 8) {
+      auto f = [&](const float* s) { return _mm256_fmadd_ps(_mm256_loadu_ps(s), h, _mm256_mul_ps(q, _mm256_add_ps(_mm256_loadu_ps(s - 1), _mm256_loadu_ps(s + 1)))); };
+      __m256 y = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(_mm256_shuffle_ps(f(m + 2 * x), f(m + 2 * x + 8), 0x88)), 0xD8));
+      y = _mm256_min_ps(one, _mm256_max_ps(zero, y));
+      __m256 U = _mm256_loadu_ps(B[4] + x), V = _mm256_loadu_ps(B[5] + x), mx, mn; D(U, V, mx, mn);
+      __m256 hi = _mm256_sub_ps(one, y), lo = _mm256_sub_ps(zero, mn);
+      if (!_mm256_movemask_ps(_mm256_or_ps(_mm256_cmp_ps(mx, hi, _CMP_GT_OQ), _mm256_cmp_ps(lo, y, _CMP_GT_OQ)))) continue;
+      __m256 s = _mm256_min_ps(one, _mm256_min_ps(_mm256_div_ps(hi, _mm256_max_ps(mx, eps)), _mm256_div_ps(y, _mm256_max_ps(lo, eps))));
+      if (rgbClip) {
+        auto cl = [&](__m256 d) { return _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_add_ps(y, d))); };
+        __m256 dr = _mm256_mul_ps(V, D.rv), db = _mm256_mul_ps(U, D.bu), r = cl(dr), b = cl(db), g = cl(_mm256_fmadd_ps(dr, D.gr, _mm256_mul_ps(db, D.gb)));
+        __m256 y2 = _mm256_fmadd_ps(r, _mm256_set1_ps(out.kr), _mm256_fmadd_ps(b, _mm256_set1_ps(out.kb), _mm256_mul_ps(g, _mm256_set1_ps(1 - out.kr - out.kb))));
+        __m256 ill = _mm256_cmp_ps(s, one, _CMP_LT_OQ);
+        U = _mm256_blendv_ps(U, _mm256_div_ps(_mm256_sub_ps(b, y2), D.bu), ill); V = _mm256_blendv_ps(V, _mm256_div_ps(_mm256_sub_ps(r, y2), D.rv), ill);
+      }
+      __m256 K = rgbClip ? CS : _mm256_mul_ps(s, CS); __m256 keep = _mm256_cmp_ps(s, one, _CMP_GE_OQ);
+      auto put = [&](__m256 c, T* d) {       // rounds towards neutral
+        __m256i i = _mm256_blendv_epi8(_mm256_cvttps_epi32(_mm256_mul_ps(c, K)), _mm256_cvtps_epi32(_mm256_mul_ps(c, CS)), _mm256_castps_si256(keep));
+        fromInt(_mm256_add_epi32(i, mid), d, cw - x); };
+      put(U, u + x); put(V, v + x);
+    }
+  }
+}
+template <class T> static void limLumaT(const Matrix& out, const Planes& p, int siting, bool strict, int y0, int y1) {
+  const int w = p.w, cw = w / 2, vs = siting == C422 ? 0 : 1, ch = p.h >> vs; const float k8 = (float)(1 << (p.bitsOut - 8)), cs = 1 / (224 * k8);
+  std::vector<float> mem((size_t)(cw + 64) * 2); float *bu = mem.data(), *bv = bu + cw + 64;
+  std::vector<float> t2((size_t)cw + 64); const Diff D(out);
+  const __m256 h = _mm256_set1_ps(.5f), S = _mm256_set1_ps(219 * k8), O0 = _mm256_set1_ps(16 * k8 - 1e-2f), O1 = _mm256_set1_ps(235 * k8 + 1e-2f);
+  const __m256i L0 = _mm256_set1_epi32((int)(16 * k8)), L1 = _mm256_set1_epi32((int)(235 * k8));
+  for (int y = y0; y < y1; y++) {
+    T* d = (T*)(p.dst[0] + (ptrdiff_t)y * p.dstPitch[0]);
+    auto load = [&](int x) { int n = w - x; if (n >= 8) return sizeof(T) == 2 ? _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)(d + x))) : _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)(d + x)));
+      alignas(32) int t[8]; for (int i = 0; i < 8; i++) t[i] = d[x + std::min(i, n - 1)]; return _mm256_load_si256((const __m256i*)t); };
+    auto clip = [&](int x, __m256i lo, __m256i hi) {
+      if (x >= w) return; __m256i a = load(x), b = _mm256_min_epi32(hi, _mm256_max_epi32(lo, a));
+      if (_mm256_movemask_epi8(_mm256_cmpeq_epi32(a, b)) != -1) fromInt(b, d + x, w - x); };
+    if (!strict) { for (int x = 0; x < w; x += 8) clip(x, L0, L1); continue; }
+    int k = y >> vs, k2 = siting == C422 ? k : siting == LEFT ? std::clamp((y & 1) ? k + 1 : k - 1, 0, ch - 1) : std::min((y & 1) ? k + 1 : k, ch - 1);
+    const float wb = siting == C422 || k2 == k ? 0.f : siting == LEFT ? .25f : .5f;
+    for (int pl = 1; pl < 3; pl++) {
+      float* o = pl == 1 ? bu : bv; toFloat((const T*)(p.dst[pl] + (ptrdiff_t)k * p.dstPitch[pl]), o, cw, cs, -128.f / 224);
+      if (wb > 0) { toFloat((const T*)(p.dst[pl] + (ptrdiff_t)k2 * p.dstPitch[pl]), t2.data(), cw, cs, -128.f / 224);
+        const __m256 W = _mm256_set1_ps(wb); for (int x = 0; x < cw + 8; x += 8) { __m256 a = _mm256_loadu_ps(o + x); _mm256_storeu_ps(o + x, _mm256_fmadd_ps(W, _mm256_sub_ps(_mm256_loadu_ps(t2.data() + x), a), a)); } }
+    }
+    for (int x = 0; x < cw; x += 8) {
+      __m256 U = _mm256_loadu_ps(bu + x), V = _mm256_loadu_ps(bv + x), U1 = _mm256_mul_ps(h, _mm256_add_ps(U, _mm256_loadu_ps(bu + x + 1))), V1 = _mm256_mul_ps(h, _mm256_add_ps(V, _mm256_loadu_ps(bv + x + 1)));
+      __m256 m0, n0, m1, n1; D(U, V, m0, n0); D(U1, V1, m1, n1);
+      auto lo = [&](__m256 n) { return _mm256_cvtps_epi32(_mm256_ceil_ps(_mm256_fnmadd_ps(n, S, O0))); };
+      auto hi = [&](__m256 m) { return _mm256_cvtps_epi32(_mm256_floor_ps(_mm256_fnmadd_ps(m, S, O1))); };
+      __m256i a0 = lo(n0), a1 = lo(n1), b0 = hi(m0), b1 = hi(m1);
+      __m256i al = _mm256_unpacklo_epi32(a0, a1), ah = _mm256_unpackhi_epi32(a0, a1), bl = _mm256_unpacklo_epi32(b0, b1), bh = _mm256_unpackhi_epi32(b0, b1);
+      clip(2 * x, _mm256_permute2x128_si256(al, ah, 0x20), _mm256_permute2x128_si256(bl, bh, 0x20));
+      clip(2 * x + 8, _mm256_permute2x128_si256(al, ah, 0x31), _mm256_permute2x128_si256(bl, bh, 0x31));
+    }
+  }
+}
+void limitChroma(const Matrix& out, const Planes& p, int siting, bool rgbClip, int y0, int y1) { p.bitsOut == 8 ? limChromaT<uint8_t>(out, p, siting, rgbClip, y0, y1) : limChromaT<uint16_t>(out, p, siting, rgbClip, y0, y1); }
+void limitLuma(const Matrix& out, const Planes& p, int siting, bool strict, int y0, int y1) { p.bitsOut == 8 ? limLumaT<uint8_t>(out, p, siting, strict, y0, y1) : limLumaT<uint16_t>(out, p, siting, strict, y0, y1); }
 }
