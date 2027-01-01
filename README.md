@@ -64,7 +64,7 @@ with legal grid points gives only legal colours, as an RGB LUT does. YuvLut can 
 correction instead of mixing finished colours, and because luma and chroma have separate grids.
 
 **With 4:2:0 and 4:2:2 no LUT alone can promise it.** Pixels with different luma share one chroma sample, so scaling chroma down and up again
-makes new illegal pixels. The RGB way has them too, and so do the sources.
+makes new illegal pixels. The RGB way has them too, and so do the sources. In 4:2:2 this happens only between pixels side by side, in 4:4:4 not at all.
 
 **How all of them react to extreme values** (pure colours, illegal input, hard edges, EBU R 103, EBU test chart, pictures) is a study of its own:
 [open the study](https://emcodem.github.io/avisynth_yuvlut_study/extreme_values/).
@@ -149,7 +149,7 @@ Windows, Visual Studio Build Tools with CMake: `build.cmd [path of vcvars64.bat]
 - `tools/e2e.py` 4:2:0 and 4:2:2 against real 4:4:4, `tools/fair.py HLG_to_PQ ...` against better RGB scaling, `tools/speed.py`
 - `tools/approx.py` only the function, `tools/sweep.py` grids and weights
 - `tools/legal.py` illegal colours and the ways to avoid them, `tools/legal.py speed`, `tools/legal.py sweep PQ_to_709`
-- `tools/extreme.py`, `identity_chart.py`, `extreme_pictures.py`, `extreme_why.py`, `exact_cost.py`, `extreme_page.py` the study of extreme values
+- `tools/extreme.py`, `identity_chart.py`, `extreme_pictures.py`, `extreme_why.py`, `exact_cost.py`, `extreme_formats.py`, `extreme_page.py` the study of extreme values
 - `tests/test_plugin.py` checks the plugin, `tests/bench_avs.py` times it against `Cube()`; both read `tests/local.txt`
 - `samples/compare_cube_yuvlut.avs` makes the picture above, for AvsPmod; also with a flip and a difference view. It reads `samples/local.avsi`
 

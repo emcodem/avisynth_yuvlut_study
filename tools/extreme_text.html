@@ -22,7 +22,7 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 
 <h2>Result</h2>
 <ul>
-<li><b>Only a strict limiter keeps every pattern legal</b> in 4:2:0. The better of the two is 1c, now <code>limit=2</code> in the plugin: as legal as 1b, but it adds no colour error of its own.</li>
+<li><b>Where chroma is subsampled, in 4:2:0 and 4:2:2, only a strict limiter keeps every pattern legal.</b> In 4:4:4 a good LUT is enough (<a href="#formats">all formats</a>). The better of the two is 1c, now <code>limit=2</code> in the plugin: as legal as 1b, but it adds no colour error of its own.</li>
 <li><b>On real frames it costs little</b>: 0.1 dB on average, 0.45 dB at worst (HLG to BT.709), measured on the picture as a screen clips it. The RGB way with bilinear chroma is 1.7 dB worse than YuvLut.</li>
 <li><b>On hard, saturated edges it does cost something</b>: dark pixels next to bright colours become lighter, a yellow line on black gets a halo.</li>
 <li><b>Very saturated colours were wrong, and <code>exact=4</code> repairs that.</b> With PQ to BT.709, YuvLut is off by up to 26 % of the range at the edge of legal RGB (99.9 % of the patches are better). The other 7 LUTs stay below 9 %. A limiter cannot repair it, the new option does: at most 0.9 % for all 8 LUTs and every input. Our real frames do not contain such colours.</li>
@@ -80,6 +80,17 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <p>Here subsampling makes the illegal pixels: look at "LUT at 4:4:4, subsampled once", which has no error of its own and still goes up to 71 % outside. So no LUT, however good, can solve it. Only the strict limiters show zeros on the left, and the right side shows their price: single pixels change by up to 74 % of the range. But without a limiter it is up to 64 % too, because 4:2:0 cannot hold such an edge.</p>
 
 </section>
+<h2 id="formats">4:4:4, 4:2:2 and 4:2:0</h2>
+<p>The same edges, lines and chequers in all three formats. An illegal pixel has two possible sources: the LUT itself, and chroma that is shared between pixels. Only the second one depends on the format. Worst of the 8 LUTs, bilinear chroma; a tick means at most 1 %.</p>
+{{FORMATS}}
+<ul>
+<li><b>4:4:4: a good LUT is enough.</b> Every pixel has its own chroma, so nothing can leak to a neighbour. What is illegal comes from the table alone. These patterns use nine pure colours, which YuvLut gets almost right; with other colours it goes up to 24 % outside (<i>Flat colours</i> above). A plain YUV LUT, <code>exact=4</code> or a simple clip in R'G'B' solves that, and the clip costs nothing at the edges: no halo.</li>
+<li><b>4:2:2: half of the problem.</b> Two pixels side by side share chroma, so vertical edges are as bad as in 4:2:0: even a perfect LUT ends 71 % outside. Lines above each other have their own chroma, and there nothing happens. In real frames there are 35 to 50 % fewer illegal pixels than in 4:2:0. The strict limiter is needed here too, and <code>limit=2</code> does it.</li>
+<li><b>4:2:0: both directions.</b> The limiter is needed for edges in any direction.</li>
+<li><b>Others, not measured:</b> 4:1:1 shares chroma between four pixels side by side, so it should behave like 4:2:2 with a wider halo. 4:4:0 would be 4:2:2 turned by 90 degrees. In RGB the question does not exist: values can simply be clipped.</li>
+</ul>
+<p>The plugin takes 4:2:0 and 4:2:2. 4:4:4 was measured with the same tables in our test library; for 4:4:4 the RGB way loses nothing in chroma either, so there is less reason to avoid it.</p>
+
 <h2>What it looks like</h2>
 <div class="btns" id="pm"></div><div class="btns" id="pk"></div>
 <figure><div class="scroll"><div><div class="names"><span>black, blue</span><span>white, red</span><span>yellow, blue</span><span>red, cyan</span><span>green, magenta</span><span>yellow line</span><span>blue line</span><span>chequer</span></div><img id="pe" alt="Enlarged edges between extreme colours" width="1656" height="200"></div></div><figcaption>Test patterns, 20 x 20 pixels each, enlarged. The LUT is chosen here: <select id="pl"><option value="pq">PQ to BT.709</option><option value="hlg">HLG to BT.709</option></select></figcaption></figure>
@@ -127,8 +138,8 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <p><b>What we tried.</b> Punishing illegal results when the tables are computed (3) helps a little. A plain LUT with legal grid points (2a, 2b) solves it for flat colours, but is worse on grey and does not help with obstacle 2.</p>
 <p><b>Solution.</b> Check the finished picture instead of the table: the limiter. It also catches what the next obstacle adds.</p>
 
-<h3>2. In 4:2:0 even a perfect LUT makes illegal pixels</h3>
-<p><b>Problem.</b> Four luma pixels share one chroma sample, and the player blends between the samples. At an edge, pixels get chroma that was never theirs. A limiter that looks at each pixel alone cannot change chroma for one pixel without changing its neighbours.</p>
+<h3>2. With shared chroma even a perfect LUT makes illegal pixels</h3>
+<p><b>Problem.</b> In 4:2:0 four luma pixels share one chroma sample, in 4:2:2 two, and the player blends between the samples. At an edge, pixels get chroma that was never theirs. A limiter that looks at each pixel alone cannot change chroma for one pixel without changing its neighbours.</p>
 <p><b>Solution.</b> Two steps, in this order. Here with the numbers of the yellow line above:</p>
 <ol>
 <li><b>Chroma at its own position.</b> The luma around the sample is averaged with the weights 1-2-1: (0.01 + 2 x 0.93 + 0.01) / 4 = 0.47. With this luma the chroma of the line (U = -0.38) would need blue at -24 %. The colour is clipped in R'G'B' and turned back: U becomes -0.26. This is the same rule that the RGB way follows by itself, because its R'G'B' is clipped before chroma is scaled down.</li>
@@ -203,12 +214,12 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <ul>
 <li>The colour reference is the <code>.cube</code> itself with tetrahedral interpolation, not the exact formula behind it.</li>
 <li>Errors are in % of the R'G'B' range, not in units of visible difference. Close to black, a large number can be a small difference for the eye. No viewing test was made.</li>
-<li>13 real frames from 4 clips. Limited range only. All patterns in 4:2:0 with left chroma; 4:2:2 was measured with the real frames (README) and the EBU chart.</li>
+<li>13 real frames from 4 clips. Limited range only. Everything is 4:2:0 with left chroma, except the comparison of the formats and the EBU chart.</li>
 <li>Between two chroma samples the fast path blends positions in its tables instead of chroma. That costs at most 0.15 dB in colour noise and nothing in real frames.</li>
 <li>The limiter was not tested on moving pictures. Each frame is handled alone.</li>
 </ul>
 <h2>Measure it yourself</h2>
-<p><code>tools/extreme.py</code> measures (about 2.5 minutes for all LUTs, 8 at a time), <code>tools/identity_chart.py</code> runs the EBU chart, <code>tools/extreme_pictures.py</code> and <code>tools/extreme_why.py</code> make the pictures, <code>tools/exact_cost.py</code> measures what <code>exact</code> costs, <code>tools/extreme_page.py</code> builds this page. The chart for <code>extreme.py</code> comes from ScalerChart: 1920 x 1080, 4:4:4, 16 bit, saved as <code>work/extreme/chart.raw</code>.</p>
+<p><code>tools/extreme.py</code> measures (about 2.5 minutes for all LUTs, 8 at a time), <code>tools/identity_chart.py</code> runs the EBU chart, <code>tools/extreme_pictures.py</code> and <code>tools/extreme_why.py</code> make the pictures, <code>tools/extreme_formats.py</code> compares 4:4:4, 4:2:2 and 4:2:0, <code>tools/exact_cost.py</code> measures what <code>exact</code> costs, <code>tools/extreme_page.py</code> builds this page. The chart for <code>extreme.py</code> comes from ScalerChart: 1920 x 1080, 4:4:4, 16 bit, saved as <code>work/extreme/chart.raw</code>.</p>
 </main><div id="tip"></div>
 <script>
 const S={{DATA}};

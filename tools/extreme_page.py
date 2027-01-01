@@ -42,6 +42,12 @@ def tols():
         q=[E[c][t] for c,_ in L]; r.append([nm,n(max(v['p999'] for v in q)),n(max(v['max'] for v in q))]+[(x,'n') for x in ((rg([v['cells'][0] for v in q],0),rg([v['cells'][1] for v in q],0),rg([v['px'][0] for v in q]),rg([v['px'][1] for v in q])) if t!='0' else ('-',)*4)]+[(rg([md(v['ms']) for v in q],0),'n'),(rg([md(v['ms8']) for v in q]),'n')])
     return table(['','colour error, 99.9 %, % of range','largest error, %','marked cells, luma, %','marked cells, chroma, %','real luma pixels in them, %','real chroma pixels in them, %','ms per UHD frame, 1 thread','8 threads'],r)
 def grids(): return table(['grid, Y x U x V','points','mean error, % of range','99.9 %','largest'],[['%d x %d x %d'%(a,b,b)+(' (YuvLut)' if (a,b)==(17,49) else ''),('{:,}'.format(a*b*b).replace(',',' '),'n'),n(x,2),n(y),n(z)] for a,b,x,y,z in E['grids']])
+FJ=[json.load(open(os.path.join(W,'formats_%s.json'%c))) for c,_ in L]
+def formats():
+    v=lambda k,f,q,z:max(0,max(j[k][f][q][z] for j in FJ)); c=lambda x:ok(x<=1,'%.1f'%x); rows=[]
+    for q,nm in (('ideal','perfect LUT (at 4:4:4, subsampled once)'),('rgb','RGB way'),('yuv','YuvLut'),('ex','YuvLut, exact=4'),('plain','2a plain 65 LUT'),('lim3','1c strict, RGB clip'),('exlim','exact=4 + 1c strict')):
+        rows.append([nm]+[c(v('edges',*a)) for a in (('444',q,'max'),('422',q,'cols'),('422',q,'rows'),('420',q,'cols'),('420',q,'rows'))]+[n(v('real',f,q,'share'),3) for f in ('444','422','420')])
+    return table(['largest excursion, % of range','4:4:4, all patterns','4:2:2, colours side by side','4:2:2, colours above each other','4:2:0, side by side','4:2:0, above each other','real frames, illegal pixels: 4:4:4, %','4:2:2, %','4:2:0, %'],rows)
 def data():
     o={}
     for c,_ in L:
@@ -49,6 +55,6 @@ def data():
           edges={q:dict(pair=j['edges'][q]['pair'],dy=j['edges'][q]['dy']['pair'],geo=j['edges'][q]['bilinear']['geo']) for q in ['ideal']+[a for a,_ in M]})
     return json.dumps(dict(luts=L,methods=M,d=o,col=J[L[0][0]]['edges']['colours'],geo=J[L[0][0]]['edges']['geo'],crop=P['crop'],line=Y['line']),separators=(',',':'))
 t=open(os.path.join(R,'tools','extreme_text.html'),encoding='utf8').read()
-F=dict(OVERVIEW=overview,R103F=lambda:r103('filt','pref',1.),R103N=lambda:r103('raw','nom',1.),SEEN=seen,UPS=ups,CHART=chart,DATA=data,HALO=halo,STEEP=steep,TOLS=tols,GRIDS=grids)
+F=dict(OVERVIEW=overview,R103F=lambda:r103('filt','pref',1.),R103N=lambda:r103('raw','nom',1.),SEEN=seen,UPS=ups,CHART=chart,DATA=data,HALO=halo,STEEP=steep,TOLS=tols,GRIDS=grids,FORMATS=formats)
 t=re.sub(r'\{\{(\w+)\}\}',lambda m:F[m[1]](),t); os.makedirs(D,exist_ok=True); open(os.path.join(D,'index.html'),'w',encoding='utf8',newline='\n').write(t); print(len(t)//1024,'KB')
 if __name__=='__main__': print(re.sub('<[^>]+>',' ',overview().replace('</tr>','\n')))
