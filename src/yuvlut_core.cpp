@@ -407,7 +407,7 @@ void lumaRow(const Model& m, const uint16_t* fy, const uint16_t* fu, const uint1
     _mm256_storeu_ps(o + x, _mm256_add_ps(a, trilin(m.L.cells.data(), c, 8, 0)));
     if (m.exact) {
       int hit = 0; for (int i = 0; i < 8; i++) hit |= m.L.bad[c.ix[i]] << i;
-      if (hit) { float e[3][8]; rgbRow(m.rgb, fy + x, fu + x, fv + x, e[0], e[1], e[2], 8); for (int i = 0; i < 8; i++) if (hit >> i & 1) o[x + i] = e[0][i]; }
+      if (hit) { float e[3][8], w[8]; _mm256_storeu_ps(w, trilin(m.L.w.data(), c, 8, 0)); rgbRow(m.rgb, fy + x, fu + x, fv + x, e[0], e[1], e[2], 8); for (int i = 0; i < 8; i++) if (hit >> i & 1) o[x + i] += w[i] * (e[0][i] - o[x + i]); }
     }
   });
 }
@@ -425,7 +425,7 @@ void chromaRow(const Model& m, const uint16_t* fy, const uint16_t* fu, const uin
     }
     if (m.exact) {
       int hit = 0; for (int i = 0; i < 8; i++) hit |= m.C.bad[c.ix[i]] << i;
-      if (hit) { float e[3][8]; rgbRow(m.rgb, fy + x, fu + x, fv + x, e[0], e[1], e[2], 8); for (int i = 0; i < 8; i++) if (hit >> i & 1) ou[x + i] = e[1][i], ov[x + i] = e[2][i]; }
+      if (hit) { float e[3][8], w[8]; _mm256_storeu_ps(w, trilin(m.C.w.data(), c, 8, 0)); rgbRow(m.rgb, fy + x, fu + x, fv + x, e[0], e[1], e[2], 8); for (int i = 0; i < 8; i++) if (hit >> i & 1) ou[x + i] += w[i] * (e[1][i] - ou[x + i]), ov[x + i] += w[i] * (e[2][i] - ov[x + i]); }
     }
   });
 }
@@ -503,10 +503,18 @@ void markExact(Model& m, const Cube& cube, const Matrix& in, float tol) {
         g.bad[(size_t)j * b + v] = d > tol;
       }
     });
+    // corners of bad cells take the cube; every cell that has such a corner fades towards it
+    std::vector<uint8_t> node((size_t)g.ny * g.nc * g.nc, 0); g.w.assign(g.bad.size() * 8, 0.f);
+    auto corner = [&](int y, int u, int v, int k) { return ((size_t)(y + (k >> 2)) * g.nc + u + (k >> 1 & 1)) * g.nc + v + (k & 1); };
+    auto each = [&](auto f) { size_t i = 0; for (int y = 0; y < a; y++) for (int u = 0; u < b; u++) for (int v = 0; v < b; v++, i++) for (int k = 0; k < 8; k++) f(i, k, corner(y, u, v, k)); };
+    each([&](size_t i, int, size_t q) { node[q] |= g.bad[i]; });
+    each([&](size_t i, int k, size_t q) { g.w[i * 8 + k] = node[q]; g.bad[i] |= node[q]; });
   }
   m.exact = true;
   if (m.fast.ok) {                                // integer path: the mark is bit 0 of the first corner
     for (size_t i = 0; i < m.L.bad.size(); i++) { int16_t& c = m.fast.cellsL[i * 8]; c = (int16_t)((c & ~1) | m.L.bad[i]); }
+    auto q14 = [](const std::vector<float>& w, std::vector<int16_t>& o) { o.resize(w.size()); for (size_t i = 0; i < w.size(); i++) o[i] = (int16_t)(w[i] * 16383); };
+    q14(m.L.w, m.fast.wL); q14(m.C.w, m.fast.wC);
     for (size_t i = 0; i < m.C.bad.size(); i++) { int16_t& c = m.fast.cellsC[i * 16]; c = (int16_t)((c & ~1) | m.C.bad[i]); }
   }
 }
@@ -704,6 +712,10 @@ static inline I codes16(const float* s, float sc, float of) {
   const __m256 S = _mm256_set1_ps(sc * 256), O = _mm256_set1_ps(of * 256);
   return _mm256_permute4x64_epi64(_mm256_packus_epi32(_mm256_cvtps_epi32(_mm256_fmadd_ps(_mm256_loadu_ps(s), S, O)), _mm256_cvtps_epi32(_mm256_fmadd_ps(_mm256_loadu_ps(s + 8), S, O))), 0xD8);
 }
+// table -> cube, w = 0..16383
+static inline I fade(I table, I cube, I w) {
+  w = _mm256_slli_epi16(w, 2); return _mm256_add_epi16(table, _mm256_sub_epi16(_mm256_mulhi_epu16(cube, w), _mm256_mulhi_epu16(table, w)));
+}
 static inline I markOf(I first) { return _mm256_srai_epi16(_mm256_slli_epi16(first, 15), 15); }
 
 template <class IX, class T, class TO> static void fastT(const Model& m, const Planes& p, int siting, int y0, int y1) {
@@ -760,7 +772,7 @@ template <class IX, class T, class TO> static void fastT(const Model& m, const P
             for (int i = 0; i < 9; i++) { int q = std::min((xx >> 1) + i, cw - 1); tu[i] = wa * (a[q] & msk) + wb * (b[q] & msk); tv[i] = wa * (e[q] & msk) + wb * (g[q] & msk); }
             for (int i = 0; i < 8; i++) { f3[1][2 * i] = (uint16_t)((tu[i] * 2) >> dn); f3[1][2 * i + 1] = (uint16_t)((tu[i] + tu[i + 1]) >> dn); f3[2][2 * i] = (uint16_t)((tv[i] * 2) >> dn); f3[2][2 * i + 1] = (uint16_t)((tv[i] + tv[i + 1]) >> dn); }
             rgbRow(m.rgb, f3[0], f3[1], f3[2], o3[0], o3[1], o3[2], 16);
-            res = _mm256_blendv_epi8(res, codes16(o3[0], 219, 16), hit);
+            res = _mm256_blendv_epi8(res, fade(res, codes16(o3[0], 219, 16), trilin16(F.wL.data(), l, 8, 0)), hit);
           }
         }
         storePix<TO>(d + xx, res, p.bitsOut, w - xx);
@@ -810,7 +822,8 @@ template <class IX, class T, class TO> static void fastT(const Model& m, const P
         if (_mm256_movemask_epi8(hit)) {
           uint16_t f3[2][16]; float o3[3][16]; for (int i = 0; i < 16; i++) { int q = std::min(x + i, cw - 1); f3[0][i] = (uint16_t)((su[q] & msk) << up); f3[1][i] = (uint16_t)((sv[q] & msk) << up); }
           rgbRow(m.rgb, &my[x], f3[0], f3[1], o3[0], o3[1], o3[2], 16);
-          ru = _mm256_blendv_epi8(ru, codes16(o3[1], 224, 128), hit); rv = _mm256_blendv_epi8(rv, codes16(o3[2], 224, 128), hit);
+          const I wt = trilin16(F.wC.data(), l, 8, 0);
+          ru = _mm256_blendv_epi8(ru, fade(ru, codes16(o3[1], 224, 128), wt), hit); rv = _mm256_blendv_epi8(rv, fade(rv, codes16(o3[2], 224, 128), wt), hit);
         }
       }
       storePix<TO>(du + x, ru, p.bitsOut, cw - x); storePix<TO>(dv + x, rv, p.bitsOut, cw - x);

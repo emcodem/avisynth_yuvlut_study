@@ -36,13 +36,15 @@ struct FitParams {
 struct Grid {
   int ny = 0, nc = 0;
   std::vector<float> py, pu, pv;      // fine code -> grid position
-  std::vector<uint8_t> bad;           // per cell: 1 = too far off, take the cube itself (markExact)
+  std::vector<uint8_t> bad;           // per cell: 1 = needs the cube itself (markExact): too far off, or next to such a cell
+  std::vector<float> w;               // per cell 8 corners: share of the cube, 1 at the corners of cells that are too far off
   std::vector<float> cells;           // per cell 8 corners (per channel): order y u v, v fastest
 };
 
 // 16-bit integer version of a model (no luma-dependent matrix, at most 65 nodes per axis)
 struct Fast {
   bool ok = false, wide = false;      // wide: more than 65535 cells, 32-bit cell index
+  std::vector<int16_t> wL, wC;        // Grid::w, 16383 = 1
   std::vector<uint32_t> ly;           // fine luma -> curve (16-bit code) | position Q6.10 << 16
   std::vector<uint16_t> lu, lv;       // input chroma code (fine) -> position Q6.10 on the luma grid
   std::vector<uint16_t> cy, cu, cv;   // same for the chroma grid
@@ -73,7 +75,8 @@ void processFast(const Model& m, const Planes& p, int siting, int y0, int y1);
 // rgbClip: chroma of the colour clipped in RGB instead; that colour has another luma, so limitLuma(strict) has to follow.
 void limitChroma(const Matrix& out, const Planes& p, int siting, bool rgbClip, int y0, int y1);
 void limitLuma(const Matrix& out, const Planes& p, int siting, bool strict, int y0, int y1);
-// Marks the cells whose result is more than tol (10 bit codes) off somewhere. Pixels in them are computed from the cube: same place, same
+// Marks the cells whose result is more than tol (10 bit codes) off somewhere. Pixels in them are computed from the cube, the cells around
+// them fade between table and cube, so that no step appears at the border. Same place, same
 // chroma position, so nothing is resampled. Call after fit.
 void markExact(Model& m, const Cube& c, const Matrix& in, float tol);
 void fit(const Cube& c, const Matrix& in, const Matrix& out, const FitParams& p, Model& m);

@@ -70,7 +70,11 @@ H_=lut('PQ_to_BT709_v1','2020','709'); m_=fit(H_,17,49,17,49); xs=g('x_src'); o_
 q_=np.random.default_rng(5).integers(4,1020,(3,H//8,W//8)).astype(np.uint16); b_=np.concatenate([np.repeat(np.repeat(q_[i],k,0),k,1).ravel() for i,k in ((0,8),(1,4),(2,4))])
 for x_ in (0,1):
     M_=fit_legal(H_); x_ and exact(H_,M_); z=[np.empty_like(b_) for _ in (0,1)]; [D.lab_420(M_,0,1,p,ptr(b_),ptr(z[p]),W,H,10,10,0,1) for p in (0,1)]
-    c_=[np.stack([a[:n].reshape(H,W)[4::8,4::8],a[n:n+n//4].reshape(H//2,W//2)[2::4,2::4],a[n+n//4:].reshape(H//2,W//2)[2::4,2::4]]).astype(int) for a in z]; d=np.abs(c_[0]-c_[1]); lim_=5 if x_ else 2; ck('integer vs float path on any flat colour <= %d codes'%lim_+', exact'*x_,d.max()<=lim_,'max %d'%d.max())
+    c_=[np.stack([a[:n].reshape(H,W)[4::8,4::8],a[n:n+n//4].reshape(H//2,W//2)[2::4,2::4],a[n+n//4:].reshape(H//2,W//2)[2::4,2::4]]).astype(int) for a in z]; d=np.abs(c_[0]-c_[1]); lim_=2; ck('integer vs float path on any flat colour <= %d codes'%lim_+', exact'*x_,d.max()<=lim_,'max %d'%d.max())
+# exact must not make steps in smooth gradients: error against the cube may change by less than 1 code within 4 pixels (16 bit, sky-like ramps)
+q_=np.random.default_rng(1); K_=(.2627,.0593); a_=q_.random((3,H//8,1))*.6+.1; t_=np.linspace(0,1,W); p_=a_+(q_.random((3,H//8,1))-.5)*.2*t_; y_=K_[0]*p_[0]+(1-sum(K_))*p_[1]+K_[1]*p_[2]; yc=np.stack([y_,(p_[2]-y_)/(2*(1-K_[1])),(p_[0]-y_)/(2*(1-K_[0]))]); u16=lambda z,s,o:np.clip(np.rint((z*s+o)*256),0,65535).astype(np.uint16)
+b_=np.concatenate([np.repeat(u16(yc[0],219,16),8,0).ravel()]+[np.repeat(u16(yc[i],224,128)[:,::2],4,0).ravel() for i in (1,2)]); t_=ref(H_,np.stack([c.ravel() for c in yc]).astype(np.float32))[0].reshape(-1,W)
+M_=fit_legal(H_,bits=16); exact(H_,M_,4.); z=np.empty_like(b_); D.lab_420(M_,0,0,0,ptr(b_),ptr(z),W,H,16,16,0,1); e=(z[:n].reshape(H,W)[4::8]/256.-16)*4-t_*876; d=np.abs(e[:,4:]-e[:,:-4]).max(); ck('exact: no steps in gradients',d<1,'max %.2f codes'%d)
 # exact: cells that are too far off are computed from the cube
 ck('exact=0 is the default output',np.array_equal(g('ex0'),g('x0'))); ck('exact threads=8 identical',np.array_equal(g('exthr'),g('ex')))
 for a,b in (('ex','exprec'),('exleft','exleftp'),('ex422','ex422p'),('ex16','ex16p'),('exodd','exoddp')): d=np.abs(g(a).astype(int)-g(b)); ck('exact integer vs float path <= 2 codes: '+a,d.max()<=2,'max %d, differing %.2f%%'%(d.max(),100*(d>0).mean()))

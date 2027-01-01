@@ -106,10 +106,13 @@ Some LUTs have cliffs: PQ to BT.709 takes red from 0 to 98 % within 2 to 3 % of 
 the colours beside a cliff are wrong, by up to 26 % of the range (99.9 % of the colours at the edge of legal RGB are better). HLG to BT.709: 6 %, PQ to HLG: 9 %,
 the other LUTs below 2 %. Bigger grids hardly help. For the same reason a neutral LUT moves the pure primaries by 5 of 1023 codes.
 
-**`exact=4` repairs it.** When the filter starts, it compares each cell of its tables with the `.cube`. Pixels in cells that are more than 4 codes off are
-computed from the `.cube` itself, at the same place and with the same chroma. The largest error of all 8 LUTs is then 0.9 %, for every input.
+**`exact=8` repairs it.** When the filter starts, it compares each cell of its tables with the `.cube`. Pixels in cells that are more than 8 codes (of 1023) off
+are computed from the `.cube` itself, at the same place and with the same chroma. The cells around them fade between both, so that gradients stay smooth.
+The largest error of all 8 LUTs is then 1 %, with `exact=4` 0.6 %, at the edge of legal RGB.
 
-- Cost at 1 thread, UHD 4:2:0: 16 to 28 ms per frame instead of about 15, depending on LUT and picture. The RGB way needs 38. With 8 threads: 2.7 to 4.4 ms instead of 2.3 to 2.7. Loading takes 0.01 s longer.
+- Use it for LUTs with cliffs: PQ to BT.709, PQ to HLG, HLG to BT.709. The others are within 2 % without it.
+- Cost at 1 thread, UHD 4:2:0, for these three LUTs: 16 to 29 ms per frame with `exact=8`, 24 to 37 ms with `exact=4`, about 15 without. The RGB way needs 38.
+  Loading takes 0.01 s longer.
 - The real frames we have do not come near the cliffs: with PQ to BT.709 the largest error there is 0.7 % without `exact`.
 - `exact` does not make edges in 4:2:0 legal. That is the job of `limit=2`, both work together.
 
@@ -134,8 +137,8 @@ Download `YuvLut.dll` from the [releases](https://github.com/emcodem/avisynth_yu
 - Input: planar 4:2:0 or 4:2:2, 8 to 16 bit, limited range. `bits`: depth of the output, default as the input.
 - `matrix_out` ("709", "2020", "601") is required, a `.cube` file does not say what it gives out.
 - `matrix_in` and `siting` ("left", "topleft") come from `_Matrix` and `_ChromaLocation` if not given; 4:2:2 is always left.
-- `exact`: 0 = off. 4 = colours that the tables get wrong by more than 4 codes (of 1023) are computed from the `.cube`, see [Very saturated colours](#very-saturated-colours). Newer than the first release.
-- `limit`: 1 = chroma is legal RGB at its position, 2 = every pixel is legal RGB, see [How to avoid clipping](#how-to-avoid-clipping). Newer than the first release: build it yourself.
+- `exact`: 0 = off. 8 = colours that the tables get wrong by more than 8 codes (of 1023) are computed from the `.cube`, see [Very saturated colours](#very-saturated-colours). Since v0.2.0.
+- `limit`: 1 = chroma is legal RGB at its position, 2 = every pixel is legal RGB, see [How to avoid clipping](#how-to-avoid-clipping). Since v0.2.0.
 - `_Matrix` is set, `_Transfer` and `_Primaries` are removed: set them yourself.
 - Threads: `Prefetch(n)`. `precise=true` is the slower float path. The CPU needs AVX2 and FMA3.
 
@@ -149,7 +152,7 @@ Windows, Visual Studio Build Tools with CMake: `build.cmd [path of vcvars64.bat]
 - `tools/e2e.py` 4:2:0 and 4:2:2 against real 4:4:4, `tools/fair.py HLG_to_PQ ...` against better RGB scaling, `tools/speed.py`
 - `tools/approx.py` only the function, `tools/sweep.py` grids and weights
 - `tools/legal.py` illegal colours and the ways to avoid them, `tools/legal.py speed`, `tools/legal.py sweep PQ_to_709`
-- `tools/extreme.py`, `identity_chart.py`, `extreme_pictures.py`, `extreme_why.py`, `exact_cost.py`, `extreme_formats.py`, `extreme_page.py` the study of extreme values
+- `tools/extreme.py`, `identity_chart.py`, `extreme_pictures.py`, `extreme_why.py`, `exact_cost.py`, `extreme_gradients.py`, `extreme_formats.py`, `extreme_page.py` the study of extreme values
 - `tests/test_plugin.py` checks the plugin, `tests/bench_avs.py` times it against `Cube()`; both read `tests/local.txt`
 - `samples/compare_cube_yuvlut.avs` makes the picture above, for AvsPmod; also with a flip and a difference view. It reads `samples/local.avsi`
 

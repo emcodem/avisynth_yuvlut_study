@@ -38,9 +38,14 @@ def steep(): return table(['LUT','steepest step between two grid points, % of ra
 E=json.load(open(os.path.join(W,'exact.json')))
 def tols():
     rg=lambda v,d=1:'%.*f to %.*f'%(d,min(v),d,max(v)); md=lambda v:sorted(v)[len(v)//2]; r=[]
-    for t,nm in (('0','off'),('8','exact=8'),('4','exact=4'),('2','exact=2'),('1','exact=1')):
+    for t,nm in (('0','off'),('32','exact=32'),('16','exact=16'),('8','exact=8'),('4','exact=4'),('2','exact=2')):
         q=[E[c][t] for c,_ in L]; r.append([nm,n(max(v['p999'] for v in q)),n(max(v['max'] for v in q))]+[(x,'n') for x in ((rg([v['cells'][0] for v in q],0),rg([v['cells'][1] for v in q],0),rg([v['px'][0] for v in q]),rg([v['px'][1] for v in q])) if t!='0' else ('-',)*4)]+[(rg([md(v['ms']) for v in q],0),'n'),(rg([md(v['ms8']) for v in q]),'n')])
-    return table(['','colour error, 99.9 %, % of range','largest error, %','marked cells, luma, %','marked cells, chroma, %','real luma pixels in them, %','real chroma pixels in them, %','ms per UHD frame, 1 thread','8 threads'],r)
+    return table(['','colour error, 99.9 %, % of range','largest error, %','cells that need the cube, luma, %','the same, chroma, %','real luma pixels in them, %','real chroma pixels in them, %','ms per UHD frame, 1 thread','8 threads'],r)
+GR=json.load(open(os.path.join(W,'gradients.json')))
+def grads():
+    g=lambda k,v,z:max(GR[c][k][v][z][0] for c,_ in L)
+    return table(['largest step within 4 pixels, 10 bit codes']+[a+b for a in ('similar colours, ','any two colours, ','saturated colours, ') for b in ('luma','chroma')],[[nm]+[n(g(k,v,z)) for k in ('sky','wide','saturated') for z in 'yc'] for v,nm in (('off','YuvLut'),('exact=32','exact=32'),('exact=16','exact=16'),('exact=8','exact=8'),('exact=4','exact=4'))])
+def each(): md=lambda v:sorted(v)[len(v)//2]; return table(['LUT','off: largest error, %','ms']+[x for t in (16,8,4) for x in ('exact=%d: error'%t,'ms')],[[nm]+[n(x) for t in ('0','16','8','4') for x in (E[c][t]['max'],md(E[c][t]['ms']))] for c,nm in L])
 def grids(): return table(['grid, Y x U x V','points','mean error, % of range','99.9 %','largest'],[['%d x %d x %d'%(a,b,b)+(' (YuvLut)' if (a,b)==(17,49) else ''),('{:,}'.format(a*b*b).replace(',',' '),'n'),n(x,2),n(y),n(z)] for a,b,x,y,z in E['grids']])
 FJ=[json.load(open(os.path.join(W,'formats_%s.json'%c))) for c,_ in L]
 def formats():
@@ -55,6 +60,6 @@ def data():
           edges={q:dict(pair=j['edges'][q]['pair'],dy=j['edges'][q]['dy']['pair'],geo=j['edges'][q]['bilinear']['geo']) for q in ['ideal']+[a for a,_ in M]})
     return json.dumps(dict(luts=L,methods=M,d=o,col=J[L[0][0]]['edges']['colours'],geo=J[L[0][0]]['edges']['geo'],crop=P['crop'],line=Y['line']),separators=(',',':'))
 t=open(os.path.join(R,'tools','extreme_text.html'),encoding='utf8').read()
-F=dict(OVERVIEW=overview,R103F=lambda:r103('filt','pref',1.),R103N=lambda:r103('raw','nom',1.),SEEN=seen,UPS=ups,CHART=chart,DATA=data,HALO=halo,STEEP=steep,TOLS=tols,GRIDS=grids,FORMATS=formats)
+F=dict(OVERVIEW=overview,R103F=lambda:r103('filt','pref',1.),R103N=lambda:r103('raw','nom',1.),SEEN=seen,UPS=ups,CHART=chart,DATA=data,HALO=halo,STEEP=steep,TOLS=tols,GRIDS=grids,FORMATS=formats,GRADS=grads,EACH=each)
 t=re.sub(r'\{\{(\w+)\}\}',lambda m:F[m[1]](),t); os.makedirs(D,exist_ok=True); open(os.path.join(D,'index.html'),'w',encoding='utf8',newline='\n').write(t); print(len(t)//1024,'KB')
 if __name__=='__main__': print(re.sub('<[^>]+>',' ',overview().replace('</tr>','\n')))

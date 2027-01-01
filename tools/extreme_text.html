@@ -25,7 +25,7 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <li><b>Where chroma is subsampled, in 4:2:0 and 4:2:2, only a strict limiter keeps every pattern legal.</b> In 4:4:4 a good LUT is enough (<a href="#formats">all formats</a>). The better of the two is 1c, now <code>limit=2</code> in the plugin: as legal as 1b, but it adds no colour error of its own.</li>
 <li><b>On real frames it costs little</b>: 0.1 dB on average, 0.45 dB at worst (HLG to BT.709), measured on the picture as a screen clips it. The RGB way with bilinear chroma is 1.7 dB worse than YuvLut.</li>
 <li><b>On hard, saturated edges it does cost something</b>: dark pixels next to bright colours become lighter, a yellow line on black gets a halo.</li>
-<li><b>Very saturated colours were wrong, and <code>exact=4</code> repairs that.</b> With PQ to BT.709, YuvLut is off by up to 26 % of the range at the edge of legal RGB (99.9 % of the patches are better). The other 7 LUTs stay below 9 %. A limiter cannot repair it, the new option does: at most 0.9 % for all 8 LUTs and every input. Our real frames do not contain such colours.</li>
+<li><b>Very saturated colours were wrong, and <code>exact=4</code> repairs that.</b> With PQ to BT.709, YuvLut is off by up to 26 % of the range at the edge of legal RGB (99.9 % of the patches are better). The other 7 LUTs stay below 9 %. A limiter cannot repair it, the new option does: at most 1 % for all 8 LUTs and every input. Our real frames do not contain such colours.</li>
 <li><b>EBU R 103 is no problem with real frames</b>, whatever the way, even with 1.8 times the saturation. On the synthetic patterns YuvLut and the LUTs without a limiter can fail where the source passes: 2.4 % of the edge picture instead of the allowed 1 %, with PQ to BT.709.</li>
 </ul>
 <p>How each problem was found and solved: <a href="#obstacles">The obstacles, one by one</a>.</p>
@@ -33,7 +33,7 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <ul>
 <li><b>Last step before delivery:</b> <code>limit=2</code>.</li>
 <li><b>More processing follows, or a legalizer at the end:</b> <code>limit=0</code>. R 103 also advises against legalising before all processing is done.</li>
-<li><b>Graphics, test signals or very saturated colours, above all from PQ:</b> add <code>exact=4</code>.</li>
+<li><b>Graphics, test signals or very saturated colours, from PQ or from HLG to BT.709:</b> add <code>exact=8</code>, or <code>exact=4</code> for the smallest error.</li>
 </ul>
 
 <h2>All ways at a glance</h2>
@@ -114,10 +114,10 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <h3>Red after the LUT, %</h3><div class="leg" id="cl"></div><div id="cliff"></div>
 <p>BT.709 cannot show the strong cyan of BT.2020, so the LUT sets red to 0. Almost at white it jumps to 98 %, while the input moves by only 2 to 3 %. YuvLut stores a grid of 17 x 49 x 49 points and blends between them. A cliff inside a cell becomes a ramp, and everything beside the cliff is wrong. Bigger grids make the ramp shorter but do not remove it: with 33 x 65 x 65 points the error was still 20 %, not 25 %.</p>
 <p>The side of the RGB cube with green at 100 %. Red rises to the right, blue upwards:</p>
-<div class="row"><figure><img src="images/why_plane_cube.png" alt="Result of the cube: sharp borders between green, cyan, yellow and white" width="300" height="300"><figcaption>the <code>.cube</code></figcaption></figure><figure><img src="images/why_plane_yuv.png" alt="Result of YuvLut: uneven borders" width="300" height="300"><figcaption>YuvLut: the borders are uneven</figcaption></figure><figure><img src="images/why_plane_yuv_err.png" alt="Error of YuvLut: bright lines along the borders" width="300" height="300"><figcaption>error of YuvLut, dark 0 %, light 50 %</figcaption></figure><figure><img src="images/why_plane_ex_err.png" alt="Error with exact=4: nothing visible" width="300" height="300"><figcaption>error with <code>exact=4</code>: at most 0.5 %</figcaption></figure></div>
+<div class="row"><figure><img src="images/why_plane_cube.png" alt="Result of the cube: sharp borders between green, cyan, yellow and white" width="300" height="300"><figcaption>the <code>.cube</code></figcaption></figure><figure><img src="images/why_plane_yuv.png" alt="Result of YuvLut: uneven borders" width="300" height="300"><figcaption>YuvLut: the borders are uneven</figcaption></figure><figure><img src="images/why_plane_yuv_err.png" alt="Error of YuvLut: bright lines along the borders" width="300" height="300"><figcaption>error of YuvLut, dark 0 %, light 50 %</figcaption></figure><figure><img src="images/why_plane_ex_err.png" alt="Error with exact=4: nothing visible" width="300" height="300"><figcaption>error with <code>exact=4</code>: at most 0.3 %</figcaption></figure></div>
 <p>The height of the cliffs decides how wrong a LUT gets:</p>
 {{STEEP}}
-<p><b>The repair:</b> when the filter starts, <code>exact=4</code> compares every cell of its tables with the <code>.cube</code>. Cells that are more than 4 codes (of 1023) off anywhere get a mark. Pixels that fall into a marked cell are computed from the <code>.cube</code> itself, all others stay as fast as before. Nothing is scaled up or down for that, so the good chroma of YuvLut stays. A UHD frame then takes 16 to 28 ms instead of about 15 on one CPU thread, depending on LUT and picture; the RGB way needs 38. Details: <a href="#o4">obstacle 4</a>.</p>
+<p><b>The repair:</b> when the filter starts, <code>exact=4</code> compares every cell of its tables with the <code>.cube</code>. Cells that are more than 4 codes (of 1023) off anywhere get a mark. Pixels that fall into a marked cell are computed from the <code>.cube</code> itself, the cells around it fade between both, and all others stay as fast as before. Nothing is scaled up or down for that, so the good chroma of YuvLut stays. A UHD frame then takes 24 to 41 ms instead of about 15 on one CPU thread, with <code>exact=8</code> 16 to 38 ms, depending on LUT and picture; the RGB way needs 38. Details: <a href="#o4">obstacle 4</a>.</p>
 <p><b>The primaries of the neutral LUT</b> have the same reason. A pure primary is a corner of legal RGB. Behind the corner the <code>.cube</code> stays constant, so the values have a kink there, and the cell blends across it: 5 codes off. 10 % further inside it is only 0.3 codes. With <code>exact=4</code> the corners are right.</p>
 <p><b>Does it matter in practice?</b> In our real PQ frames no pixel comes near the cliffs: the largest error there is 0.7 %, with or without <code>exact</code> nothing to see. It matters for graphics and test signals: very bright and very saturated. <code>exact</code> does not make the result legal at edges, that is still the job of <code>limit=2</code>. Both work together.</p>
 </section>
@@ -164,12 +164,19 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <ul>
 <li><b>Finding the cells.</b> Each table has 16 x 48 x 48 = 36 864 cells. In each one, 6 x 6 x 6 = 216 colours are computed both ways, corners and borders included. If one of them is off by more than the allowed number of codes, the cell is marked.</li>
 <li><b>Where the mark is kept.</b> In the lowest bit of the first number of the cell. This number is loaded for every pixel anyway, so the test costs almost nothing, and the bit is worth only 1/256 of an 8 bit code.</li>
-<li><b>At run time</b> 16 pixels are computed together. If none is in a marked cell, the filter goes on. If one is, all 16 are computed from the <code>.cube</code> and only the marked ones are replaced. The chroma for that is taken from the same samples at the same position, so nothing is resampled and the picture does not get softer.</li>
+<li><b>At run time</b> 16 pixels are computed together. If none is in a marked cell, the filter goes on. If one is, all 16 are computed from the <code>.cube</code> and only those that need it are changed. The chroma for that is taken from the same samples at the same position, so nothing is resampled and the picture does not get softer.</li>
 </ul>
 <p><b>Which number to choose?</b> All 8 LUTs; errors are the worst LUT, the other columns go from the best to the worst LUT:</p>
 {{TOLS}}
-<p>With <code>exact=4</code>, 16 to 60 % of the cells are marked, but the real pixels are mostly elsewhere, because many of those cells hold colours that hardly occur in pictures. That is why it works. <code>exact=4</code> is a good middle: below 1 % error, and at most twice the time. Below 2 the time rises quickly and the error is already small.</p>
-<p><b>What is left.</b> At the border between a marked and an unmarked cell the result can jump by up to the chosen number: with <code>exact=4</code> that is one step in 8 bit. We have not searched for visible steps in smooth gradients yet.</p>
+<p>Many cells need the <code>.cube</code>, but most real pixels are elsewhere, because those cells hold colours that are rare in pictures. Time depends on the LUT, ms per UHD frame on one thread:</p>
+{{EACH}}
+<ul><li><b>LUTs with cliffs</b> (PQ to BT.709, PQ to HLG, HLG to BT.709): <code>exact=8</code>. At most 1 % error, 16 to 29 ms.</li>
+<li><b>The other LUTs</b> are within 2 % without it. <code>exact</code> brings little there and costs as much as the RGB way, leave it off.</li>
+<li>This study uses <code>exact=4</code>, to show what is possible.</li></ul>
+<p><b>Second version: no steps.</b> At first the filter switched from table to <code>.cube</code> exactly at the border of a marked cell. The table may be up to 4 codes off there, so the switch made a step. We sent slow colour ramps through the filter, like a sky, and found steps of up to 4 codes in 10 bit, with HLG to BT.709 for example, where YuvLut alone had 1 to 2. In a smooth sky that can be seen as a faint line.</p>
+<p>Now the change is gradual. Every corner of a marked cell has the weight 1, all other corners 0, and the weight is blended across the cell like the colours are. A marked cell has 1 everywhere and comes from the <code>.cube</code>. The cells around it fade from <code>.cube</code> to table. The cells next to those have only zeros and stay fast. So there is no border left where anything could jump. Worst of the 8 LUTs, 540 ramps of each kind:</p>
+{{GRADS}}
+<p>The price: the cells around the marked ones need the <code>.cube</code> as well, so more pixels are slow. What is left with PQ to BT.709 most likely lies on the cliffs themselves, where the picture changes by hundreds of codes anyway.</p>
 
 <h3>5. The repair did not work at first: an old bug</h3>
 <p><b>Problem.</b> Tested on the tables, <code>exact=4</code> left 0.9 % error. In the finished filter it was 17 %, only with PQ to BT.709 and only in luma.</p>
@@ -215,11 +222,12 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <li>The colour reference is the <code>.cube</code> itself with tetrahedral interpolation, not the exact formula behind it.</li>
 <li>Errors are in % of the R'G'B' range, not in units of visible difference. Close to black, a large number can be a small difference for the eye. No viewing test was made.</li>
 <li>13 real frames from 4 clips. Limited range only. Everything is 4:2:0 with left chroma, except the comparison of the formats and the EBU chart.</li>
+<li>Smooth gradients were measured, not watched.</li>
 <li>Between two chroma samples the fast path blends positions in its tables instead of chroma. That costs at most 0.15 dB in colour noise and nothing in real frames.</li>
 <li>The limiter was not tested on moving pictures. Each frame is handled alone.</li>
 </ul>
 <h2>Measure it yourself</h2>
-<p><code>tools/extreme.py</code> measures (about 2.5 minutes for all LUTs, 8 at a time), <code>tools/identity_chart.py</code> runs the EBU chart, <code>tools/extreme_pictures.py</code> and <code>tools/extreme_why.py</code> make the pictures, <code>tools/extreme_formats.py</code> compares 4:4:4, 4:2:2 and 4:2:0, <code>tools/exact_cost.py</code> measures what <code>exact</code> costs, <code>tools/extreme_page.py</code> builds this page. The chart for <code>extreme.py</code> comes from ScalerChart: 1920 x 1080, 4:4:4, 16 bit, saved as <code>work/extreme/chart.raw</code>.</p>
+<p><code>tools/extreme.py</code> measures (about 2.5 minutes for all LUTs, 8 at a time), <code>tools/identity_chart.py</code> runs the EBU chart, <code>tools/extreme_pictures.py</code> and <code>tools/extreme_why.py</code> make the pictures, <code>tools/extreme_formats.py</code> compares 4:4:4, 4:2:2 and 4:2:0, <code>tools/exact_cost.py</code> measures what <code>exact</code> costs, <code>tools/extreme_gradients.py</code> looks for steps in gradients, <code>tools/extreme_page.py</code> builds this page. The chart for <code>extreme.py</code> comes from ScalerChart: 1920 x 1080, 4:4:4, 16 bit, saved as <code>work/extreme/chart.raw</code>.</p>
 </main><div id="tip"></div>
 <script>
 const S={{DATA}};

@@ -6,7 +6,7 @@ def main():
     for c,(n,pre,mi,mo,_) in CASES.items():
         h=lut(n,mi,mo); r=np.random.default_rng(7); s=r.random((3,N)); f=r.integers(0,3,N); s[f,np.arange(N)]=r.integers(0,2,N); z=code(yuv(s,mi)); b=patches(z); tr=rgb(*ref(h,norm(z.T.astype(np.float32),10)),mo)
         fr=np.concatenate([a.reshape(3,-1)[:,::5] for _,a in frames444(pre)],1)>>3; bs=[np.fromfile(p,np.uint16) for p in fs if os.path.basename(p).startswith(pre)][:3]; J[c]={}
-        for tol in (0,8,4,2,1):
+        for tol in (0,32,16,8,4,2):
             m=fit_legal(h); t,sh,ht=0,np.zeros(2),np.zeros(2)
             if tol: m,t,sh=exact(h,m,tol); ht=hits(m,fr)
             o=np.empty_like(b); D.lab_420(m,0,0,0,ptr(b),ptr(o),W,H,10,10,0,1); e=100*np.abs(rgb(*centre(o),mo)-tr).max(0); ms=[[],[]]
