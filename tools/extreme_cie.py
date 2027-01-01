@@ -55,17 +55,44 @@ def view(Y):                                          # which way to look at the
                 P=np.stack([i*a,j*b,Y[0]-.5]); X,Z=iso(P,0,0,1); d=min(np.hypot(X[k]-X[l],Z[k]-Z[l]) for k in range(8) for l in range(k))
                 if best is None or d>best[0]: best=(d,P)
     return best[1]
+EYE=np.array([.62,.80,.471])                          # direction towards the viewer in iso()
+def grid(pos,cx,cy,s,lines=7,seg=12):
+    """The three front faces of the R'G'B' cube as grid, each piece in the colour it has before the LUT. pos: R'G'B' (3,n) -> place in the drawing"""
+    o='';t=np.linspace(0,1,lines);f=np.linspace(0,1,seg+1); c0=PLACE(np.full((3,1),.5))
+    for ax in range(3):
+        for side in (0,1):
+            m=np.full((3,1),.5); m[ax]=side
+            e=[np.array(m) for _ in (0,1)]; u,v=[k for k in range(3) if k!=ax]; q=[np.array(m),np.array(m)]; q[0][u]+=.5; q[1][v]+=.5
+            N=np.cross((PLACE(q[0])-PLACE(m))[:,0],(PLACE(q[1])-PLACE(m))[:,0]); N=N*np.sign(N@(PLACE(m)-c0)[:,0])
+            if N@EYE<=0: continue
+            for a,b in ((u,v),(v,u)):
+                for k in t:
+                    c=np.zeros((3,seg+1)); c[ax]=side; c[a]=k; c[b]=f; X,Y=iso(pos(c),cx,cy,s); C=(255*(.25+.75*(c[:,1:]+c[:,:-1])/2)).astype(int)
+                    for n in range(seg):
+                        if abs(X[n+1]-X[n])+abs(Y[n+1]-Y[n])>.6: o+='<path d="M%.1f %.1fL%.1f %.1f" stroke="#%02x%02x%02x"/>'%(X[n],Y[n],X[n+1],Y[n+1],*C[:,n])
+    return '<g stroke-width="1.6" stroke-linecap="round">'+o+'</g>'
+PLACE=None
 def flow():
-    W_,H_=1160,520; o='<svg viewBox="-34 0 %d %d" role="img" aria-label="Way of a picture through an RGB LUT and through a YUV LUT"><defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="#9c9c9c"/></marker></defs>'%(W_+68,H_)
+    global PLACE
+    W_,H_=1140,690; n,_,mi,mo,_=CASES['BT2020_HLG_to_709']; h=lut(n,mi,mo); after=lambda c:np.clip(rgb(*ref(h,yuv(c,mi).astype(np.float32)),mo),0,1)
+    o='<svg viewBox="-34 0 %d %d" role="img" aria-label="Way of a picture through an RGB LUT and through a YUV LUT, with the colours before and after the LUT"><defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="#9c9c9c"/></marker></defs>'%(W_+68,H_)
     T=lambda x,y,s,c='',a='middle':'<text%s x="%d" y="%d" text-anchor="%s">%s</text>'%(' class="v"' if c else '',x,y,a,s); A=lambda x,u,y:'<path d="M%d %dL%d %d" stroke="#9c9c9c" stroke-width="2" marker-end="url(#ar)"/>'%(x,y,u,y)
-    y=60; cy=y+47; o+='<text x="0" y="22" style="font-size:16px;font-weight:600;fill:#efefef">RGB LUT</text>'
-    for cx,f,r,a,b in ((60,0,0,'YUV 4:2:0','4 pixels share a chroma sample'),(262,1,0,'1. chroma scaled up','new values, blended'),(464,0,1,'2. to R\'G\'B\'','matrix'),(898,1,0,'4. back to YUV','matrix'),(1100,0,0,'5. chroma scaled down','blended a second time')): o+=lattice(cx-47,y,f,r)+T(cx,y+118,a,1)+T(cx,y+136,b)
-    o+=A(114,208,cy)+A(316,410,cy)+A(518,588,cy)+A(774,844,cy)+A(952,1046,cy)+wire(COR-.5,681,cy,100,'#338ced',2)+balls(COR-.5,681,cy,100)+T(681,y+150,'3. the .cube',1)+T(681,y+168,'grid over red, green, blue')
-    y=320; cy=y+47; o+='<path d="M0 248H1160" stroke="#303030"/><text x="0" y="278" style="font-size:16px;font-weight:600;fill:#efefef">YUV LUT</text>'
-    for cx,a,b in ((60,'YUV 4:2:0','the same picture'),(1100,'YUV 4:2:0','chroma never scaled')): o+=lattice(cx-47,y,0)+T(cx,y+118,a,1)+T(cx,y+136,b)
-    Y=yuv(COR,'709'); P=view(Y); q=COR-.5; cube=np.stack([q[0],q[1],q[2]]); s=136
-    o+=A(114,560,cy)+A(802,1046,cy)+wire(cube,681,cy,s,'#777',1.5,' stroke-dasharray="4 4"')+wire(P,681,cy,s,'#338ced',2)+balls(P,681,cy,s)+T(681,y+164,'the table',1)+T(681,y+182,'grid over Y, U, V; only the blue box holds colours')
-    return o+T(338,cy-10,'one step')+T(924,cy-10,'done')+'</svg>'
+    HD=lambda y,t:'<text x="0" y="%d" style="font-size:16px;font-weight:600;fill:#efefef">%s</text>'%(y,t); D=' stroke-dasharray="5 4"'; IN_,OUT_=505,755
+    def lat(cx,cy,f,r,a,b): return lattice(cx-47,cy-47,f,r)+T(cx,cy+71,a,1)+T(cx,cy+89,b)
+    cy=150; s=130; PLACE=lambda c:c-.5
+    o+=HD(22,'RGB LUT')+lat(47,cy,0,0,'YUV 4:2:0','shared chroma')+lat(190,cy,1,0,'1. chroma scaled up','new values, blended')+lat(333,cy,0,1,"2. to R'G'B'",'matrix')+lat(945,cy,1,0,'4. back to YUV','matrix')+lat(1092,cy,0,0,'5. chroma scaled down','blended a second time')
+    o+=A(100,137,cy)+A(243,280,cy)+A(386,408,cy)+A(602,656,cy)+A(852,892,cy)+A(998,1039,cy)+T(629,cy-10,'3. LUT',1)
+    o+=wire(COR-.5,IN_,cy,s,'#777',1.2)+grid(PLACE,IN_,cy,s)+balls(COR-.5,IN_,cy,s)+T(IN_,cy+124,'before the LUT',1)+T(IN_,cy+142,'colours fill the whole cube')
+    o+=wire(COR-.5,OUT_,cy,s,'#bbb',1.2,D)+grid(lambda c:PLACE(after(c)),OUT_,cy,s)+balls(PLACE(after(COR)),OUT_,cy,s)+T(OUT_,cy+124,'after the LUT',1)+T(OUT_,cy+142,'dashed: the cube before')
+    cy=520; s=150; Y=yuv(COR,mo); V=view(Y); ref_=np.stack([Y[1],Y[2],Y[0]-.5]); k=[(a,g) for a in (0,1) for g in (1,-1)]
+    pick=[next((a,g) for a,g in k if np.allclose(V[r],g*ref_[a])) for r in (0,1)]
+    def box(c,m): y=yuv(c,m); q=(y[1],y[2]); return np.stack([pick[0][1]*q[pick[0][0]],pick[1][1]*q[pick[1][0]],y[0]-.5])
+    PLACE=lambda c:box(c,mi); cube=COR-.5
+    o+='<path d="M0 318H%dM%d 318H%d" stroke="#303030"/>'%(IN_-20,IN_+200,W_)+'<path d="M%d 304V%d" stroke="#9c9c9c" stroke-width="2" marker-end="url(#ar)"/>'%(IN_,cy-118)+T(IN_+12,322,'the same colours, seen in YUV',0,'start')
+    o+=HD(350,'YUV LUT')+lat(47,cy,0,0,'YUV 4:2:0','the same picture')+lat(1092,cy,0,0,'YUV 4:2:0','chroma never scaled')+A(100,388,cy)+A(622,640,cy)+A(872,1039,cy)+T(244,cy-10,'no conversion')+T(630,cy-14,'LUT',1)
+    o+=wire(cube,IN_,cy,s,'#777',1.2,' stroke-dasharray="2 4"')+wire(PLACE(COR),IN_,cy,s,'#777',1.2)+grid(PLACE,IN_,cy,s)+balls(PLACE(COR),IN_,cy,s)+T(IN_,cy+138,'before the LUT',1)+T(IN_,cy+156,'dotted: all YUV values, the rest is no colour')
+    o+=wire(cube,OUT_,cy,s,'#777',1.2,' stroke-dasharray="2 4"')+wire(PLACE(COR),OUT_,cy,s,'#bbb',1.2,D)+grid(lambda c:box(after(c),mo),OUT_,cy,s)+balls(box(after(COR),mo),OUT_,cy,s)+T(OUT_,cy+138,'after the LUT',1)+T(OUT_,cy+156,'dashed: the box before')
+    return o+'</svg>'
 LEVEL=.40
 def main():
     background(); J={}
