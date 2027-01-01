@@ -72,9 +72,13 @@ def grid(pos,cx,cy,s,lines=7,seg=12):
                         if abs(X[n+1]-X[n])+abs(Y[n+1]-Y[n])>.6: o+='<path d="M%.1f %.1fL%.1f %.1f" stroke="#%02x%02x%02x"/>'%(X[n],Y[n],X[n+1],Y[n+1],*C[:,n])
     return '<g stroke-width="1.6" stroke-linecap="round">'+o+'</g>'
 PLACE=None
+def hlg(e): e=np.maximum(e,0); return np.where(e<=1/12,np.sqrt(3*e),.17883277*np.log(np.maximum(12*e-.28466892,1e-9))+.55991073)
+SDRWHITE=(np.exp((.75-.55991073)/.17883277)+.28466892)/12                                   # ITU-R BT.2408: SDR white is HLG 75 %
+TO2020=np.linalg.inv(toxyz('2020'))@toxyz('709')
+def insrc(c): s=c.shape; return hlg(SDRWHITE*(TO2020@(np.clip(c,0,1)**2.4).reshape(3,-1))).reshape(s)   # BT.709 R'G'B' -> the same colour as BT.2020 HLG R'G'B'
 def flow():
     global PLACE
-    W_,H_=1140,690; n,_,mi,mo,_=CASES['BT2020_HLG_to_709']; h=lut(n,mi,mo); after=lambda c:np.clip(rgb(*ref(h,yuv(c,mi).astype(np.float32)),mo),0,1)
+    W_,H_=1140,690; n,_,mi,mo,_=CASES['BT2020_HLG_to_709']; h=lut(n,mi,mo); after=lambda c:insrc(rgb(*ref(h,yuv(c,mi).astype(np.float32)),mo))
     o='<svg viewBox="-34 0 %d %d" role="img" aria-label="Way of a picture through an RGB LUT and through a YUV LUT, with the colours before and after the LUT"><defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="#9c9c9c"/></marker></defs>'%(W_+68,H_)
     T=lambda x,y,s,c='',a='middle':'<text%s x="%d" y="%d" text-anchor="%s">%s</text>'%(' class="v"' if c else '',x,y,a,s); A=lambda x,u,y:'<path d="M%d %dL%d %d" stroke="#9c9c9c" stroke-width="2" marker-end="url(#ar)"/>'%(x,y,u,y)
     HD=lambda y,t:'<text x="0" y="%d" style="font-size:16px;font-weight:600;fill:#efefef">%s</text>'%(y,t); D=' stroke-dasharray="5 4"'; IN_,OUT_=505,755
@@ -82,8 +86,8 @@ def flow():
     cy=150; s=130; PLACE=lambda c:c-.5
     o+=HD(22,'RGB LUT')+lat(47,cy,0,0,'YUV 4:2:0','shared chroma')+lat(190,cy,1,0,'1. chroma scaled up','new values, blended')+lat(333,cy,0,1,"2. to R'G'B'",'matrix')+lat(945,cy,1,0,'4. back to YUV','matrix')+lat(1092,cy,0,0,'5. chroma scaled down','blended a second time')
     o+=A(100,137,cy)+A(243,280,cy)+A(386,408,cy)+A(602,656,cy)+A(852,892,cy)+A(998,1039,cy)+T(629,cy-10,'3. LUT',1)
-    o+=wire(COR-.5,IN_,cy,s,'#777',1.2)+grid(PLACE,IN_,cy,s)+balls(COR-.5,IN_,cy,s)+T(IN_,cy+124,'before the LUT',1)+T(IN_,cy+142,'colours fill the whole cube')
-    o+=wire(COR-.5,OUT_,cy,s,'#bbb',1.2,D)+grid(lambda c:PLACE(after(c)),OUT_,cy,s)+balls(PLACE(after(COR)),OUT_,cy,s)+T(OUT_,cy+124,'after the LUT',1)+T(OUT_,cy+142,'dashed: the cube before')
+    o+=wire(COR-.5,IN_,cy,s,'#777',1.2)+grid(PLACE,IN_,cy,s)+balls(COR-.5,IN_,cy,s)+T(IN_,cy+124,'before the LUT',1)+T(IN_,cy+142,'BT.2020 HLG fills the whole cube')
+    o+=wire(COR-.5,OUT_,cy,s,'#bbb',1.2,D)+grid(lambda c:PLACE(after(c)),OUT_,cy,s)+balls(PLACE(after(COR)),OUT_,cy,s)+T(OUT_,cy+124,'after the LUT',1)+T(OUT_,cy+142,'BT.709 is smaller; dashed: the cube before')
     cy=520; s=150; Y=yuv(COR,mo); V=view(Y); ref_=np.stack([Y[1],Y[2],Y[0]-.5]); k=[(a,g) for a in (0,1) for g in (1,-1)]
     pick=[next((a,g) for a,g in k if np.allclose(V[r],g*ref_[a])) for r in (0,1)]
     def box(c,m): y=yuv(c,m); q=(y[1],y[2]); return np.stack([pick[0][1]*q[pick[0][0]],pick[1][1]*q[pick[1][0]],y[0]-.5])
@@ -91,7 +95,7 @@ def flow():
     o+='<path d="M0 318H%dM%d 318H%d" stroke="#303030"/>'%(IN_-20,IN_+200,W_)+'<path d="M%d 304V%d" stroke="#9c9c9c" stroke-width="2" marker-end="url(#ar)"/>'%(IN_,cy-118)+T(IN_+12,322,'the same colours, seen in YUV',0,'start')
     o+=HD(350,'YUV LUT')+lat(47,cy,0,0,'YUV 4:2:0','the same picture')+lat(1092,cy,0,0,'YUV 4:2:0','chroma never scaled')+A(100,388,cy)+A(622,640,cy)+A(872,1039,cy)+T(244,cy-10,'no conversion')+T(630,cy-14,'LUT',1)
     o+=wire(cube,IN_,cy,s,'#777',1.2,' stroke-dasharray="2 4"')+wire(PLACE(COR),IN_,cy,s,'#777',1.2)+grid(PLACE,IN_,cy,s)+balls(PLACE(COR),IN_,cy,s)+T(IN_,cy+138,'before the LUT',1)+T(IN_,cy+156,'dotted: all YUV values, the rest is no colour')
-    o+=wire(cube,OUT_,cy,s,'#777',1.2,' stroke-dasharray="2 4"')+wire(PLACE(COR),OUT_,cy,s,'#bbb',1.2,D)+grid(lambda c:box(after(c),mo),OUT_,cy,s)+balls(box(after(COR),mo),OUT_,cy,s)+T(OUT_,cy+138,'after the LUT',1)+T(OUT_,cy+156,'dashed: the box before')
+    o+=wire(cube,OUT_,cy,s,'#777',1.2,' stroke-dasharray="2 4"')+wire(PLACE(COR),OUT_,cy,s,'#bbb',1.2,D)+grid(lambda c:box(after(c),mi),OUT_,cy,s)+balls(box(after(COR),mi),OUT_,cy,s)+T(OUT_,cy+138,'after the LUT',1)+T(OUT_,cy+156,'BT.709 is smaller; dashed: the box before')
     return o+'</svg>'
 LEVEL=.40
 def main():
@@ -108,5 +112,6 @@ def main():
             x0,y0,x1,y1=px(a[0,i]),py(a[1,i]),px(b[0,i]),py(b[1,i]); far=np.hypot(x1-x0,y1-y0)>7
             o+=('<path d="M%.1f %.1fL%.1f %.1f" stroke="#fff" stroke-width="1.6" marker-end="url(#aw)"/>'%(x0,y0,x1,y1) if far else '')+'<circle cx="%.1f" cy="%.1f" r="3.2" fill="%s" stroke="#191919"/>'%(x0,y0,'#ff8a3d' if wide[i] else '#fff')
     J['map']=frame('<defs><marker id="aw" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="#fff"/></marker></defs>'+o,'CIE diagram, arrows from the colour before to the colour after the LUT'); J['st']=st
+    g_=np.linspace(0,1,201); m_=(np.stack(np.meshgrid(g_,g_,g_,indexing='ij')).reshape(3,-1)); e_=np.where(m_<=.5,m_**2/3,(np.exp((m_-.55991073)/.17883277)+.28466892)/12)/SDRWHITE; l_=np.linalg.inv(TO2020)@e_; J['vol']=dict(cube=R1(100*((l_.min(0)>=0)&(l_.max(0)<=1)).mean(),1),gamut=R1(100*np.linalg.det(TO2020),1)); k_=CASES['BT2020_HLG_to_709']; J['grey75']=R1(100*rgb(*ref(lut(k_[0],k_[2],k_[3]),yuv(np.full((3,1),.75),k_[2]).astype(np.float32)),k_[3])[0,0],1); print(J['vol'],'HLG 75 % grey ->',J['grey75'])
     J['flow']=flow(); json.dump(J,open(os.path.join(OUT,'intro.json'),'w')); print(J['n'],st,{k:len(v)//1024 for k,v in J.items() if isinstance(v,str)},'KB')
 if __name__=='__main__': main()

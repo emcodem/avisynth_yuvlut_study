@@ -61,6 +61,6 @@ def data():
           edges={q:dict(pair=j['edges'][q]['pair'],dy=j['edges'][q]['dy']['pair'],geo=j['edges'][q]['bilinear']['geo']) for q in ['ideal']+[a for a,_ in M]})
     return json.dumps(dict(luts=L,methods=M,d=o,col=J[L[0][0]]['edges']['colours'],geo=J[L[0][0]]['edges']['geo'],crop=P['crop'],line=Y['line']),separators=(',',':'))
 t=open(os.path.join(R,'tools','extreme_text.html'),encoding='utf8').read()
-F=dict(OVERVIEW=overview,R103F=lambda:r103('filt','pref',1.),R103N=lambda:r103('raw','nom',1.),SEEN=seen,UPS=ups,CHART=chart,DATA=data,HALO=halo,STEEP=steep,TOLS=tols,GRIDS=grids,FORMATS=formats,GRADS=grads,EACH=each,FLOW=lambda:IN['flow'],CIERGB=lambda:IN['rgb'],CIEYUV=lambda:IN['yuv'],CIEMAP=lambda:IN['map'],NPOINTS=lambda:str(IN['n']['points']),NLEGAL=lambda:str(IN['n']['legal']))
+F=dict(OVERVIEW=overview,R103F=lambda:r103('filt','pref',1.),R103N=lambda:r103('raw','nom',1.),SEEN=seen,UPS=ups,CHART=chart,DATA=data,HALO=halo,STEEP=steep,TOLS=tols,GRIDS=grids,FORMATS=formats,GRADS=grads,EACH=each,FLOW=lambda:IN['flow'],VOL=lambda:'%.0f'%IN['vol']['cube'],CIERGB=lambda:IN['rgb'],CIEYUV=lambda:IN['yuv'],CIEMAP=lambda:IN['map'],NPOINTS=lambda:str(IN['n']['points']),NLEGAL=lambda:str(IN['n']['legal']))
 t=re.sub(r'\{\{(\w+)\}\}',lambda m:F[m[1]](),t); os.makedirs(D,exist_ok=True); open(os.path.join(D,'index.html'),'w',encoding='utf8',newline='\n').write(t); print(len(t)//1024,'KB')
 if __name__=='__main__': print(re.sub('<[^>]+>',' ',overview().replace('</tr>','\n')))
