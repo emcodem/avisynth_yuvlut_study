@@ -73,9 +73,10 @@ def grid(pos,cx,cy,s,lines=7,seg=12):
     return '<g stroke-width="1.6" stroke-linecap="round">'+o+'</g>'
 PLACE=None
 def hlg(e): e=np.maximum(e,0); return np.where(e<=1/12,np.sqrt(3*e),.17883277*np.log(np.maximum(12*e-.28466892,1e-9))+.55991073)
-SDRWHITE=(np.exp((.75-.55991073)/.17883277)+.28466892)/12                                   # ITU-R BT.2408: SDR white is HLG 75 %
+SDRWHITE=.203; LUMA=np.array([.2627,.6780,.0593])      # ITU-R BT.2408: SDR white is 203 of 1000 cd/m2, that is HLG 75 %
 TO2020=np.linalg.inv(toxyz('2020'))@toxyz('709')
-def insrc(c): s=c.shape; return hlg(SDRWHITE*(TO2020@(np.clip(c,0,1)**2.4).reshape(3,-1))).reshape(s)   # BT.709 R'G'B' -> the same colour as BT.2020 HLG R'G'B'
+def insrc(c):                                          # BT.709 R'G'B' -> the same light on the screen as BT.2020 HLG R'G'B' (BT.2100, 1000 cd/m2, inverse OOTF 1.2)
+    F=SDRWHITE*(TO2020@(np.clip(c,0,1)**2.4).reshape(3,-1)); return hlg(F*np.maximum(LUMA@F,1e-12)**(1/1.2-1)).reshape(c.shape)
 def flow():
     global PLACE
     W_,H_=1140,690; n,_,mi,mo,_=CASES['BT2020_HLG_to_709']; h=lut(n,mi,mo); after=lambda c:insrc(rgb(*ref(h,yuv(c,mi).astype(np.float32)),mo))
@@ -112,6 +113,7 @@ def main():
             x0,y0,x1,y1=px(a[0,i]),py(a[1,i]),px(b[0,i]),py(b[1,i]); far=np.hypot(x1-x0,y1-y0)>7
             o+=('<path d="M%.1f %.1fL%.1f %.1f" stroke="#fff" stroke-width="1.6" marker-end="url(#aw)"/>'%(x0,y0,x1,y1) if far else '')+'<circle cx="%.1f" cy="%.1f" r="3.2" fill="%s" stroke="#191919"/>'%(x0,y0,'#ff8a3d' if wide[i] else '#fff')
     J['map']=frame('<defs><marker id="aw" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="#fff"/></marker></defs>'+o,'CIE diagram, arrows from the colour before to the colour after the LUT'); J['st']=st
-    g_=np.linspace(0,1,201); m_=(np.stack(np.meshgrid(g_,g_,g_,indexing='ij')).reshape(3,-1)); e_=np.where(m_<=.5,m_**2/3,(np.exp((m_-.55991073)/.17883277)+.28466892)/12)/SDRWHITE; l_=np.linalg.inv(TO2020)@e_; J['vol']=dict(cube=R1(100*((l_.min(0)>=0)&(l_.max(0)<=1)).mean(),1),gamut=R1(100*np.linalg.det(TO2020),1)); k_=CASES['BT2020_HLG_to_709']; J['grey75']=R1(100*rgb(*ref(lut(k_[0],k_[2],k_[3]),yuv(np.full((3,1),.75),k_[2]).astype(np.float32)),k_[3])[0,0],1); print(J['vol'],'HLG 75 % grey ->',J['grey75'])
+    g_=np.linspace(0,1,201); m_=(np.stack(np.meshgrid(g_,g_,g_,indexing='ij')).reshape(3,-1)); e_=np.where(m_<=.5,m_**2/3,(np.exp((m_-.55991073)/.17883277)+.28466892)/12); e_=e_*np.maximum(LUMA@e_,1e-12)**.2/SDRWHITE; l_=np.linalg.inv(TO2020)@e_; J['vol']=dict(cube=R1(100*((l_.min(0)>=0)&(l_.max(0)<=1)).mean(),1),gamut=R1(100*np.linalg.det(TO2020),1)); k_=CASES['BT2020_HLG_to_709']; J['grey75']=R1(100*rgb(*ref(lut(k_[0],k_[2],k_[3]),yuv(np.full((3,1),.75),k_[2]).astype(np.float32)),k_[3])[0,0],1); print(J['vol'],'HLG 75 % grey ->',J['grey75'])
+    o_=insrc(rgb(*ref(lut(k_[0],k_[2],k_[3]),yuv(COR,k_[2]).astype(np.float32)),k_[3])); t_=insrc(COR); J['corners']=[[R1(100*v,1) for v in o_[:,i]] for i in range(8)]; print('corners after the LUT',J['corners'],'largest distance to the real BT.709 corner',R1(100*np.abs(o_-t_).max(),1))
     J['flow']=flow(); json.dump(J,open(os.path.join(OUT,'intro.json'),'w')); print(J['n'],st,{k:len(v)//1024 for k,v in J.items() if isinstance(v,str)},'KB')
 if __name__=='__main__': main()
