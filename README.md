@@ -67,7 +67,7 @@ correction instead of mixing finished colours, and because luma and chroma have 
 makes new illegal pixels. The RGB way has them too, and so do the sources.
 
 **How all of them react to extreme values** (pure colours, illegal input, hard edges, EBU R 103, EBU test chart, pictures) is a study of its own:
-[docs/extreme_values/index.html](docs/extreme_values/index.html), open it in a browser.
+[open the study](https://emcodem.github.io/avisynth_yuvlut_study/extreme_values/).
 
 We tried three ways, at 10 bit with 8 LUTs:
 
@@ -113,7 +113,7 @@ computed from the `.cube` itself, at the same place and with the same chroma. Th
 - The real frames we have do not come near the cliffs: with PQ to BT.709 the largest error there is 0.7 % without `exact`.
 - `exact` does not make edges in 4:2:0 legal. That is the job of `limit=2`, both work together.
 
-Pictures, and every obstacle on the way in detail: [docs/extreme_values/index.html](docs/extreme_values/index.html).
+Pictures, and every obstacle on the way in detail: [open the study](https://emcodem.github.io/avisynth_yuvlut_study/extreme_values/).
 
 ## Open
 
