@@ -53,6 +53,7 @@ def formats():
     for q,nm in (('ideal','perfect LUT (at 4:4:4, subsampled once)'),('rgb','RGB way'),('yuv','YuvLut'),('ex','YuvLut, exact=4'),('plain','2a plain 65 LUT'),('lim3','1c strict, RGB clip'),('exlim','exact=4 + 1c strict')):
         rows.append([nm]+[c(v('edges',*a)) for a in (('444',q,'max'),('422',q,'cols'),('422',q,'rows'),('420',q,'cols'),('420',q,'rows'))]+[n(v('real',f,q,'share'),3) for f in ('444','422','420')])
     return table(['largest excursion, % of range','4:4:4, all patterns','4:2:2, colours side by side','4:2:2, colours above each other','4:2:0, side by side','4:2:0, above each other','real frames, illegal pixels: 4:4:4, %','4:2:2, %','4:2:0, %'],rows)
+IN=json.load(open(os.path.join(W,'intro.json')))
 def data():
     o={}
     for c,_ in L:
@@ -60,6 +61,6 @@ def data():
           edges={q:dict(pair=j['edges'][q]['pair'],dy=j['edges'][q]['dy']['pair'],geo=j['edges'][q]['bilinear']['geo']) for q in ['ideal']+[a for a,_ in M]})
     return json.dumps(dict(luts=L,methods=M,d=o,col=J[L[0][0]]['edges']['colours'],geo=J[L[0][0]]['edges']['geo'],crop=P['crop'],line=Y['line']),separators=(',',':'))
 t=open(os.path.join(R,'tools','extreme_text.html'),encoding='utf8').read()
-F=dict(OVERVIEW=overview,R103F=lambda:r103('filt','pref',1.),R103N=lambda:r103('raw','nom',1.),SEEN=seen,UPS=ups,CHART=chart,DATA=data,HALO=halo,STEEP=steep,TOLS=tols,GRIDS=grids,FORMATS=formats,GRADS=grads,EACH=each)
+F=dict(OVERVIEW=overview,R103F=lambda:r103('filt','pref',1.),R103N=lambda:r103('raw','nom',1.),SEEN=seen,UPS=ups,CHART=chart,DATA=data,HALO=halo,STEEP=steep,TOLS=tols,GRIDS=grids,FORMATS=formats,GRADS=grads,EACH=each,FLOW=lambda:IN['flow'],CIERGB=lambda:IN['rgb'],CIEYUV=lambda:IN['yuv'],CIEMAP=lambda:IN['map'],NPOINTS=lambda:str(IN['n']['points']),NLEGAL=lambda:str(IN['n']['legal']))
 t=re.sub(r'\{\{(\w+)\}\}',lambda m:F[m[1]](),t); os.makedirs(D,exist_ok=True); open(os.path.join(D,'index.html'),'w',encoding='utf8',newline='\n').write(t); print(len(t)//1024,'KB')
 if __name__=='__main__': print(re.sub('<[^>]+>',' ',overview().replace('</tr>','\n')))

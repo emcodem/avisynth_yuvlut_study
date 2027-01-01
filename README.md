@@ -152,7 +152,7 @@ Windows, Visual Studio Build Tools with CMake: `build.cmd [path of vcvars64.bat]
 - `tools/e2e.py` 4:2:0 and 4:2:2 against real 4:4:4, `tools/fair.py HLG_to_PQ ...` against better RGB scaling, `tools/speed.py`
 - `tools/approx.py` only the function, `tools/sweep.py` grids and weights
 - `tools/legal.py` illegal colours and the ways to avoid them, `tools/legal.py speed`, `tools/legal.py sweep PQ_to_709`
-- `tools/extreme.py`, `identity_chart.py`, `extreme_pictures.py`, `extreme_why.py`, `exact_cost.py`, `extreme_gradients.py`, `extreme_formats.py`, `extreme_page.py` the study of extreme values
+- `tools/extreme.py`, `identity_chart.py`, `extreme_pictures.py`, `extreme_why.py`, `exact_cost.py`, `extreme_gradients.py`, `extreme_formats.py`, `extreme_cie.py`, `extreme_page.py` the study of extreme values
 - `tests/test_plugin.py` checks the plugin, `tests/bench_avs.py` times it against `Cube()`; both read `tests/local.txt`
 - `samples/compare_cube_yuvlut.avs` makes the picture above, for AvsPmod; also with a flip and a difference view. It reads `samples/local.avsi`
 

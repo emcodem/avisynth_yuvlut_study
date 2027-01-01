@@ -20,6 +20,23 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <h1>YUV LUTs and extreme values: how to avoid clipping</h1>
 <p class="sub">A LUT that works directly on YUV can give colours that are no legal RGB. This study sends extreme values through every way we know to prevent that, and measures what each way costs. 8 LUTs, 10 bit, 4:2:0, 1920 x 1080.</p>
 
+<h2>How an RGB LUT and a YUV LUT work</h2>
+<p>Both are tables: for a grid of input colours they store the output colour, and everything between the grid points is blended. The difference is what the three axes of the grid are.</p>
+<figure><div class="scroll"><div style="min-width:900px">{{FLOW}}</div></div><figcaption>Grey squares: luma, orange dots: chroma samples. The coloured balls are the 8 corners of R'G'B' (black, white, red, green, blue, cyan, magenta, yellow): in the RGB cube they are the corners, in the YUV cube they form a tilted box.</figcaption></figure>
+<ul>
+<li><b>RGB LUT:</b> video is stored as YUV with few chroma samples, so the picture has to be turned into R'G'B' first and back afterwards. Chroma is scaled up and down for that, which costs sharpness and time. In return, the whole cube is filled with real colours, so the LUT itself cannot give anything illegal. Only step 5 can, because pixels share chroma again.</li>
+<li><b>YUV LUT:</b> reads and writes YUV directly. Chroma keeps its samples, and it is faster. But the colours fill only about a quarter of the YUV cube. The rest of the table has to hold something too, and depending on how the table is built, results can end up there.</li>
+</ul>
+<h3>The same in the CIE diagram</h3>
+<p>The coloured area holds all colours the eye can see. The triangles hold what BT.2020 and BT.709 can show. These are the grid points of both tables, 9 x 9 x 9 each, for a BT.2020 PQ picture:</p>
+<div class="two"><figure>{{CIERGB}}<figcaption><b>RGB LUT:</b> all {{NPOINTS}} points lie inside the BT.2020 triangle or on its edge. Many share one place, for example all greys. Black has no place in this diagram.</figcaption></figure><figure>{{CIEYUV}}<figcaption><b>YUV LUT:</b> only {{NLEGAL}} of {{NPOINTS}} points are colours of the picture (white). The others (orange crosses) need red, green or blue below 0 or above 100 %. Many lie outside the triangle, some even outside of what the eye can see. Most crosses inside the triangle are simply too bright.</figcaption></figure></div>
+<p>The diagram has no brightness, and crosses far outside are cut off. YuvLut does not use an even grid like this one: its points move to where the LUT needs them, but the problem stays the same.</p>
+<h3>What the LUT has to do</h3>
+<div class="two"><figure>{{CIEMAP}}<figcaption>Colours before and after the real <code>.cube</code> for PQ to BT.709, at 32 cd/m<sup>2</sup>. Orange: BT.709 cannot show this colour. White: it can.</figcaption></figure><div><p>Colours that BT.709 can show hardly move. All others are pressed onto the edge of the small triangle, or very close to it. On this edge one of red, green and blue is exactly 0.</p>
+<p>Two things follow from that, and this study is about both:</p>
+<ul><li><b>Many results lie right at the border of what is legal.</b> The smallest error, or chroma shared with a neighbour, pushes them over it: clipping.</li>
+<li><b>At the edge the LUT has a sharp bend.</b> A table that blends between its points rounds it off: <a href="#o4">wrong colours</a>.</li></ul></div></div>
+
 <h2>Result</h2>
 <ul>
 <li><b>Where chroma is subsampled, in 4:2:0 and 4:2:2, only a strict limiter keeps every pattern legal.</b> In 4:4:4 a good LUT is enough (<a href="#formats">all formats</a>). The better of the two is 1c, now <code>limit=2</code> in the plugin: as legal as 1b, but it adds no colour error of its own.</li>
@@ -227,7 +244,7 @@ figure{margin:16px 0}figcaption{color:var(--ink2);font-size:14px;margin-top:6px}
 <li>The limiter was not tested on moving pictures. Each frame is handled alone.</li>
 </ul>
 <h2>Measure it yourself</h2>
-<p><code>tools/extreme.py</code> measures (about 2.5 minutes for all LUTs, 8 at a time), <code>tools/identity_chart.py</code> runs the EBU chart, <code>tools/extreme_pictures.py</code> and <code>tools/extreme_why.py</code> make the pictures, <code>tools/extreme_formats.py</code> compares 4:4:4, 4:2:2 and 4:2:0, <code>tools/exact_cost.py</code> measures what <code>exact</code> costs, <code>tools/extreme_gradients.py</code> looks for steps in gradients, <code>tools/extreme_page.py</code> builds this page. The chart for <code>extreme.py</code> comes from ScalerChart: 1920 x 1080, 4:4:4, 16 bit, saved as <code>work/extreme/chart.raw</code>.</p>
+<p><code>tools/extreme.py</code> measures (about 2.5 minutes for all LUTs, 8 at a time), <code>tools/identity_chart.py</code> runs the EBU chart, <code>tools/extreme_pictures.py</code> and <code>tools/extreme_why.py</code> make the pictures, <code>tools/extreme_formats.py</code> compares 4:4:4, 4:2:2 and 4:2:0, <code>tools/exact_cost.py</code> measures what <code>exact</code> costs, <code>tools/extreme_gradients.py</code> looks for steps in gradients, <code>tools/extreme_cie.py</code> draws the introduction, <code>tools/extreme_page.py</code> builds this page. The chart for <code>extreme.py</code> comes from ScalerChart: 1920 x 1080, 4:4:4, 16 bit, saved as <code>work/extreme/chart.raw</code>.</p>
 </main><div id="tip"></div>
 <script>
 const S={{DATA}};
